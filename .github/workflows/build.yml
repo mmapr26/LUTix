@@ -1,0 +1,43 @@
+name: Build LUTix (unsigned ipa)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 确认环境
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos
+
+      - name: 编译（免签名，产出真机 arm64 包）
+        run: |
+          xcodebuild \
+            -project LUTix.xcodeproj \
+            -target LUTix \
+            -configuration Release \
+            -sdk iphoneos \
+            SYMROOT="$(pwd)/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_ENTITLEMENTS=""
+
+      - name: 打包成未签名 ipa
+        run: |
+          mkdir -p Payload
+          cp -R "build/Release-iphoneos/LUTix.app" Payload/
+          zip -r -q LUTix-unsigned.ipa Payload
+          ls -lh LUTix-unsigned.ipa
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: LUTix-unsigned-ipa
+          path: LUTix-unsigned.ipa
+          retention-days: 30
