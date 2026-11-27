@@ -113,7 +113,8 @@ struct GradeView: View {
         ZStack {
             RoundedRectangle(cornerRadius: 12)
                 .fill(.quaternary)
-            if let base = photo, let display = showOriginal ? base : (graded ?? base) {
+            if let base = photo {
+                let display = showOriginal ? base : (graded ?? base)
                 Image(uiImage: display)
                     .resizable()
                     .scaledToFit()
@@ -200,7 +201,7 @@ struct GradeView: View {
             let full = await Task.detached(priority: .userInitiated) {
                 ImageRenderer.gradedImage(source: src, lut: l, intensity: k, maxPixel: 10000)
             }.value
-            guard let img = full ?? src else { return }
+            let img = full ?? src
             do {
                 try await PHPhotoLibrary.shared().performChanges {
                     PHAssetChangeRequest.creationRequestForAsset(from: img)
