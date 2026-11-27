@@ -15,6 +15,13 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks | grep -i iphoneos
 
+      - name: 诊断工程文件
+        run: |
+          git log -1 --format=%H
+          ls -laR LUTix.xcodeproj/ || true
+          echo "--- workspace 内容 ---"
+          cat LUTix.xcodeproj/project.xcworkspace/contents.xcworkspacedata || echo "MISSING!"
+
       - name: 编译（免签名，产出真机 arm64 包）
         run: |
           xcodebuild \
