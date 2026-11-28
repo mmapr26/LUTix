@@ -22,6 +22,8 @@ final class LumixCamera: ObservableObject {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 6
         cfg.timeoutIntervalForResource = 12
+        // 只走 WiFi：防止 iOS 在相机热点「无互联网」时把请求偷偷路由到蜂窝网络
+        cfg.allowsCellularAccess = false
         session = URLSession(configuration: cfg)
     }
 
@@ -51,7 +53,8 @@ final class LumixCamera: ObservableObject {
         busy = true
         defer { busy = false }
         let r = await request("mode=accctrl&type=req_acc&value=\(clientUUID)&value2=LUTix")
-        connected = r.hasPrefix("ok")
+        // 相机成功时返回 <camrply><result>ok</result>…，失败时返回 403 Forbidden 页面
+        connected = r.contains("ok") && !r.contains("Forbidden")
         if connected {
             _ = await request("mode=setsetting&type=device_name&value=LUTix")
             await refreshState()
