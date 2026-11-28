@@ -49,11 +49,23 @@ struct RemoteView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(camera.busy)
             }
+            // WiFi 体检条：手机是否连着相机热点，一眼可见
+            HStack(spacing: 8) {
+                Image(systemName: camera.wifiReady ? "wifi" : "wifi.slash")
+                    .foregroundStyle(camera.wifiReady ? .green : .red)
+                Text(camera.wifiReady ? "手机 WiFi 接口就绪（已连相机热点）" : "手机未连接相机热点：设置 → WLAN → 选 GX9-XXXXXX")
+                    .font(.footnote)
+                    .foregroundStyle(camera.wifiReady ? .green : .red)
+                Spacer()
+            }
+            .padding(8)
+            .background(camera.wifiReady ? Color.green.opacity(0.1) : Color.red.opacity(0.1),
+                        in: RoundedRectangle(cornerRadius: 8))
             if showGuide {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("① 相机菜单 → 设置 → WiFi → WiFi功能 → 新连接 → 遥控拍摄和查看")
-                    Text("② 手机「设置 → WLAN」连接相机热点 GX9-XXXXXX（提示无互联网选「仍然连接」）")
-                    Text("③ 回到这里点「连接相机」")
+                    Text("① 相机菜单 → 设置 → WiFi → WiFi功能 → 新连接 → 遥控拍摄和查看，等相机显示「等待连接」")
+                    Text("② 手机「设置 → WLAN」连接相机热点 GX9-XXXXXX（无互联网选「仍然连接」；看上方体检条变绿）")
+                    Text("③ 体检条变绿后点「连接相机」，相机屏幕若弹确认选「是」")
                     Text("④ 拍完的照片在「浏览」页可直接下载")
                 }
                 .font(.footnote)
