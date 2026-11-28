@@ -25,6 +25,7 @@ final class MediaBrowser: ObservableObject {
     private let host = LumixCamera.host
     private let cdsPort: UInt16 = 60606
     private var orientationCache: [String: Int] = [:]
+    private let thumbGate = ThumbnailGate()
 
     // MARK: - 方向（竖拍照片扶正）
 
@@ -42,6 +43,10 @@ final class MediaBrowser: ObservableObject {
 
     /// 取扶正后的缩略图：缩略图原始像素 + 原图的 EXIF 方向
     func loadThumbnail(_ item: MediaItem) async -> UIImage? {
+        // 网格滚动时会同时发几十个缩略图请求，把相机那台弱服务器冲垮，
+        // 还会拖慢「读取相机存储」；限制 4 路并发
+        await thumbGate.acquire()
+        defer { Task { await thumbGate.release() } }
         guard let data = await WiFiHTTP.get(url: item.thumbURL ?? item.url, timeout: 10) else { return nil }
         let orientation = item.isVideo ? 1 : await orientation(for: item)
         return UIImage.thumbnail(data: data, exifOrientation: orientation)
@@ -128,15 +133,15 @@ final class MediaBrowser: ObservableObject {
         }
 
         // 3. 根目录 → 各文件夹 → 收集媒体文件
-        let root = await browseObjectRetrying(id: "0", cds: cds)
+        let root = await browseObject(id: "0", cds: cds)
         var collected: [MediaItem] = root.items
         var incomplete: [String] = []
-        if root.total > 0 && root.items.count < root.total { incomplete.append("根目录") }
+        if !root.complete { incomplete.append("根目录") }
         // 文件夹按标题排序、全部读（之前只读前 12 个，相机返回顺序不稳时数量忽多忽少）
         for folder in root.containers.sorted(by: { $0.title < $1.title }).prefix(50) {
-            let sub = await browseObjectRetrying(id: folder.id, cds: cds)
+            let sub = await browseObject(id: folder.id, cds: cds)
             collected.append(contentsOf: sub.items)
-            if sub.total > 0 && sub.items.count < sub.total { incomplete.append(folder.title) }
+            if !sub.complete { incomplete.append(folder.title) }
         }
 
         // 去重（相机偶尔会在根目录和文件夹里重复返回同一张）
@@ -158,57 +163,63 @@ final class MediaBrowser: ObservableObject {
         var items: [MediaItem] = []
         var containers: [(id: String, title: String)] = []
         var total = 0
-    }
-
-    /// 单个文件夹的浏览失败会整文件夹丢掉（数量忽多忽少的主因），失败重读最多 3 次；
-    /// 取读到最多的一次，读全（items >= total）就停
-    private func browseObjectRetrying(id: String, cds: URL, attempts: Int = 3) async -> BrowseResult {
-        var best = BrowseResult()
-        for attempt in 0..<attempts {
-            let r = await browseObject(id: id, cds: cds)
-            if r.items.count > best.items.count { best = r }
-            if r.total > 0 && r.items.count >= r.total { break }
-            if attempt < attempts - 1 { try? await Task.sleep(nanoseconds: 300_000_000) }
-        }
-        return best
+        var complete = true
     }
 
     private func browseObject(id: String, cds: URL) async -> BrowseResult {
         var result = BrowseResult()
         var start = 0
         while true {
-            let soap = """
-            <?xml version="1.0" encoding="utf-8"?>
-            <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
-            <s:Body>
-            <u:Browse xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1">
-            <ObjectID>\(id)</ObjectID>
-            <BrowseFlag>BrowseDirectChildren</BrowseFlag>
-            <Filter>*</Filter>
-            <StartingIndex>\(start)</StartingIndex>
-            <RequestedCount>50</RequestedCount>
-            <SortCriteria/>
-            </u:Browse>
-            </s:Body>
-            </s:Envelope>
-            """
-            guard let r = await WiFiHTTP.request(host: host, port: cdsPort, method: "POST", path: cds.path,
-                                                 headers: ["Content-Type": "text/xml; charset=\"utf-8\"",
-                                                           "SOAPACTION": "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\""],
-                                                 body: soap.data(using: .utf8), timeout: 15),
-                  r.status == 200,
-                  let text = String(data: r.data, encoding: .utf8) else { break }
+            // 单页失败只重读这一页（之前是整文件夹重读 3 遍，又慢又治不好）
+            guard let text = await soapPage(id: id, start: start, cds: cds) else {
+                result.complete = false
+                break
+            }
             let didl = unescape(firstMatch("<Result>([^<]*)</Result>", in: text) ?? "")
-
             parseDIDL(didl, into: &result)
-
             let returned = Int(firstMatch("<NumberReturned>([^<]+)</NumberReturned>", in: text) ?? "0") ?? 0
             let total = Int(firstMatch("<TotalMatches>([^<]+)</TotalMatches>", in: text) ?? "0") ?? 0
             result.total = total
             start += max(returned, 1)
             if returned == 0 || start >= total || start > 2000 { break }
+            // 给相机那台弱 HTTP 服务器喘口气，连续猛攻会被它丢连接
+            try? await Task.sleep(nanoseconds: 100_000_000)
         }
         return result
+    }
+
+    /// 单页 SOAP 请求：响应必须收全（以 </s:Envelope> 结尾）才算数；
+    /// 相机中途断连接会返回截断的半截响应，之前是当完整用的，数量就忽多忽少。
+    /// 截断/超时只重读这一页，最多 3 次；每页改要 100 条，少发请求
+    private func soapPage(id: String, start: Int, cds: URL, attempts: Int = 3) async -> String? {
+        let soap = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+        <s:Body>
+        <u:Browse xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1">
+        <ObjectID>\(id)</ObjectID>
+        <BrowseFlag>BrowseDirectChildren</BrowseFlag>
+        <Filter>*</Filter>
+        <StartingIndex>\(start)</StartingIndex>
+        <RequestedCount>100</RequestedCount>
+        <SortCriteria/>
+        </u:Browse>
+        </s:Body>
+        </s:Envelope>
+        """
+        for attempt in 0..<attempts {
+            if let r = await WiFiHTTP.request(host: host, port: cdsPort, method: "POST", path: cds.path,
+                                             headers: ["Content-Type": "text/xml; charset=\"utf-8\"",
+                                                       "SOAPACTION": "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\""],
+                                             body: soap.data(using: .utf8), timeout: 15),
+               r.status == 200,
+               let text = String(data: r.data, encoding: .utf8),
+               text.contains("</s:Envelope>") {
+                return text
+            }
+            if attempt < attempts - 1 { try? await Task.sleep(nanoseconds: 200_000_000) }
+        }
+        return nil
     }
 
     private func parseDIDL(_ didl: String, into result: inout BrowseResult) {
@@ -318,5 +329,19 @@ final class MediaBrowser: ObservableObject {
             .compactMap { m in
                 m.numberOfRanges > 1 ? ns.substring(with: m.range(at: 1)) : nil
             }
+    }
+}
+
+/// 缩略图并发上限（async 信号量）：同时在跑的缩略图请求超过上限时排队
+actor ThumbnailGate {
+    private var running = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func acquire() async {
+        if running < 4 { running += 1; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func release() {
+        running -= 1
+        if let w = waiters.first { waiters.removeFirst(); running += 1; w.resume() }
     }
 }
