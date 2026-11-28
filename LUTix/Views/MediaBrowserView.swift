@@ -108,6 +108,7 @@ struct MediaBrowserView: View {
 struct MediaDetailSheet: View {
     let item: MediaItem
     @ObservedObject var browser: MediaBrowser
+    @EnvironmentObject private var gradeStore: GradeStore
     @Environment(\.dismiss) private var dismiss
     @State private var result = ""
 
@@ -117,6 +118,21 @@ struct MediaDetailSheet: View {
                 WiFiThumbImage(url: item.thumbURL, contentMode: .fit)
                     .frame(maxHeight: 300)
                 Text(item.title).font(.headline)
+                Button {
+                    Task {
+                        result = "正在读取原图…"
+                        if let img = await browser.loadImage(item) {
+                            gradeStore.send(img)
+                            dismiss()
+                        } else {
+                            result = "读取失败：请确认相机还连着热点"
+                        }
+                    }
+                } label: {
+                    Label("套用 LUT 调色", systemImage: "camera.filters")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
                 Button {
                     Task { result = await browser.download(item) }
                 } label: {
