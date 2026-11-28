@@ -1,4 +1,89 @@
 import Foundation
+import Network
+
+/// 一次性 HTTP 事务：绑定 WiFi 接口直发请求，绕开 iOS 对「无互联网」热点的路由劫持
+final class WiFiHTTPTransaction {
+    private let conn: NWConnection
+    private let continuation: CheckedContinuation<String, Never>
+    private let path: String
+    private let host: String
+    private let lock = NSLock()
+    private var done = false
+    private var buffer = Data()
+    private var timer: DispatchSourceTimer?
+
+    init(conn: NWConnection, path: String, host: String, continuation: CheckedContinuation<String, Never>) {
+        self.conn = conn
+        self.path = path
+        self.host = host
+        self.continuation = continuation
+    }
+
+    func start(queue: DispatchQueue, timeout: Double) {
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + timeout)
+        t.setEventHandler { [weak self] in
+            self?.finish("error: 超时——手机 WiFi 未连接相机热点（192.168.54.1 不可达）")
+        }
+        t.resume()
+        timer = t
+
+        conn.stateUpdateHandler = { [weak self] state in
+            guard let self = self else { return }
+            switch state {
+            case .ready:
+                let req = "GET \(self.path) HTTP/1.1\r\nHost: \(self.host)\r\nUser-Agent: LUTix\r\nConnection: close\r\n\r\n"
+                self.conn.send(content: req.data(using: .utf8), completion: .contentProcessed { error in
+                    if let error = error {
+                        self.finish("error: 发送失败 \(error)")
+                    }
+                })
+                self.receiveLoop()
+            case .failed(let err):
+                self.finish("error: \(err)（WiFi 未连上相机热点？）")
+            case .cancelled:
+                self.finish(self.extractBody() ?? "error: 连接被取消")
+            default:
+                break
+            }
+        }
+        conn.start(queue: queue)
+    }
+
+    private func receiveLoop() {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self = self else { return }
+            if let data = data, !data.isEmpty { self.buffer.append(data) }
+            if isComplete || error != nil {
+                if let body = self.extractBody() {
+                    self.finish(body)
+                } else {
+                    self.finish("error: \(error?.localizedDescription ?? "无响应数据")")
+                }
+            } else {
+                self.receiveLoop()
+            }
+        }
+    }
+
+    private func extractBody() -> String? {
+        guard let range = buffer.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        let body = buffer.subdata(in: range.upperBound..<buffer.count)
+        if body.isEmpty { return buffer.isEmpty ? nil : String(data: buffer, encoding: .utf8) }
+        return String(data: body, encoding: .utf8)
+    }
+
+    func finish(_ result: String) {
+        lock.lock()
+        let already = done
+        done = true
+        lock.unlock()
+        guard !already else { return }
+        timer?.cancel()
+        conn.cancel()
+        continuation.resume(returning: result)
+    }
+}
 
 /// LUMIX WiFi 遥控客户端（cam.cgi 协议，社区逆向，GX9 实测可用）
 /// 协议参考：github.com/cleverfox/lumixproto、hadim/lumitrol
@@ -6,7 +91,6 @@ import Foundation
 final class LumixCamera: ObservableObject {
     static let host = "192.168.54.1"
     static let liveViewPort: UInt16 = 49152
-    private let base = URL(string: "http://192.168.54.1")!
 
     @Published var connected = false
     @Published var busy = false
@@ -14,37 +98,28 @@ final class LumixCamera: ObservableObject {
     @Published var stateText = ""
     @Published var log: [String] = []
 
-    private let session: URLSession
-    /// LUMIX 认可的通用客户端 UUID（社区通用值）
+    /// LUMIX 认可的通用客户端 UUID（社区通用值，最后一段是 430C6）
     private let clientUUID = "4D454930-0100-1000-8001-02FA000430C6"
-
-    init() {
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 6
-        cfg.timeoutIntervalForResource = 12
-        // 只走 WiFi：防止 iOS 在相机热点「无互联网」时把请求偷偷路由到蜂窝网络
-        cfg.allowsCellularAccess = false
-        session = URLSession(configuration: cfg)
-    }
+    private let reqQueue = DispatchQueue(label: "lutix.http")
 
     private func appendLog(_ s: String) {
         log.insert(s, at: 0)
         if log.count > 150 { log.removeLast(log.count - 150) }
     }
 
+    /// 通过 WiFi 接口直发 HTTP GET，返回响应体
     func request(_ query: String) async -> String {
-        var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)!
-        comps.query = query
-        guard let url = comps.url else { return "error: bad url" }
-        do {
-            let (data, _) = try await session.data(from: url)
-            let body = String(data: data, encoding: .utf8) ?? "(二进制)"
-            appendLog("→ \(query)\n← \(body)")
-            return body
-        } catch {
-            appendLog("→ \(query)\n✗ \(error.localizedDescription)")
-            return "error: \(error.localizedDescription)"
+        let path = "/cam.cgi?" + query
+        appendLog("→ \(query)")
+        let result: String = await withCheckedContinuation { continuation in
+            let params = NWParameters.tcp
+            params.requiredInterfaceType = .wifi   // 关键：强制走 WiFi，杜绝蜂窝劫持
+            let conn = NWConnection(host: NWEndpoint.Host(Self.host), port: 80, using: params)
+            let tx = WiFiHTTPTransaction(conn: conn, path: path, host: Self.host, continuation: continuation)
+            tx.start(queue: reqQueue, timeout: 6)
         }
+        appendLog("← \(result.prefix(400))")
+        return result
     }
 
     // MARK: - 连接
@@ -52,12 +127,22 @@ final class LumixCamera: ObservableObject {
     func connect() async {
         busy = true
         defer { busy = false }
-        let r = await request("mode=accctrl&type=req_acc&value=\(clientUUID)&value2=LUTix")
-        // 相机成功时返回 <camrply><result>ok</result>…，失败时返回 403 Forbidden 页面
+        // 刚连上相机热点时路由需要一两秒稳定，自动重试 3 次
+        var r = ""
+        for attempt in 1...3 {
+            r = await request("mode=accctrl&type=req_acc&value=\(clientUUID)&value2=LUTix")
+            if r.contains("ok") && !r.contains("Forbidden") { break }
+            if r.contains("Forbidden") { break }   // 相机明确拒绝，重试无意义
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+        }
+        // 相机成功时返回 <camrply><result>ok…；失败时返回 403 Forbidden 页面
         connected = r.contains("ok") && !r.contains("Forbidden")
         if connected {
             _ = await request("mode=setsetting&type=device_name&value=LUTix")
             await refreshState()
+            appendLog("✅ 握手成功，遥控就绪")
+        } else if r.contains("Forbidden") {
+            appendLog("连接被相机拒绝（403）：请在相机屏幕上确认允许本设备连接")
         } else {
             appendLog("连接失败：请确认手机 WLAN 已连接相机热点（GX9-XXXXXX）")
         }
