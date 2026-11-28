@@ -24,6 +24,77 @@ final class MediaBrowser: ObservableObject {
 
     private let host = LumixCamera.host
     private let cdsPort: UInt16 = 60606
+    private var orientationCache: [String: Int] = [:]
+
+    // MARK: - 方向（竖拍照片扶正）
+
+    /// 原图的 EXIF 方向值（1–8）：只读原图前 64KB 的头，不下整张图；失败返回 1。
+    /// 相机缩略图常不带方向信息，缩略图按原图的方向转正，竖拍照片在列表里就不再横着。
+    func orientation(for item: MediaItem) async -> Int {
+        if let v = orientationCache[item.id] { return v }
+        var value = 1
+        if item.isJPEG, let head = await WiFiHTTP.getPrefix(url: item.url) {
+            value = Self.exifOrientation(from: head)
+        }
+        orientationCache[item.id] = value
+        return value
+    }
+
+    /// 取扶正后的缩略图：缩略图原始像素 + 原图的 EXIF 方向
+    func loadThumbnail(_ item: MediaItem) async -> UIImage? {
+        guard let data = await WiFiHTTP.get(url: item.thumbURL ?? item.url, timeout: 10) else { return nil }
+        let orientation = item.isVideo ? 1 : await orientation(for: item)
+        return UIImage.thumbnail(data: data, exifOrientation: orientation)
+    }
+
+    /// 从 JPEG 头里读 EXIF 方向值（1–8），读不到返回 1
+    static func exifOrientation(from jpeg: Data) -> Int {
+        let b = [UInt8](jpeg.prefix(65536))
+        guard b.count > 4, b[0] == 0xFF, b[1] == 0xD8 else { return 1 }
+        var i = 2
+        while i + 4 <= b.count {
+            guard b[i] == 0xFF else { break }
+            let marker = b[i + 1]
+            if marker == 0xDA || marker == 0xD9 { break }
+            let len = (Int(b[i + 2]) << 8) | Int(b[i + 3])
+            guard len >= 2, i + 2 + len <= b.count else { break }
+            if marker == 0xE1, len >= 8,
+               b[i + 4] == 0x45, b[i + 5] == 0x78, b[i + 6] == 0x69, b[i + 7] == 0x66,
+               b[i + 8] == 0, b[i + 9] == 0 {
+                return tiffOrientation(b, base: i + 10)
+            }
+            i += 2 + len
+        }
+        return 1
+    }
+
+    private static func tiffOrientation(_ b: [UInt8], base: Int) -> Int {
+        guard base + 8 <= b.count else { return 1 }
+        let little = b[base] == 0x49 && b[base + 1] == 0x49
+        func u16(_ off: Int) -> Int {
+            guard off + 2 <= b.count else { return 0 }
+            return little ? Int(b[off]) | (Int(b[off + 1]) << 8) : (Int(b[off]) << 8) | Int(b[off + 1])
+        }
+        func u32(_ off: Int) -> Int {
+            guard off + 4 <= b.count else { return 0 }
+            if little {
+                return Int(b[off]) | (Int(b[off + 1]) << 8) | (Int(b[off + 2]) << 16) | (Int(b[off + 3]) << 24)
+            }
+            return (Int(b[off]) << 24) | (Int(b[off + 1]) << 16) | (Int(b[off + 2]) << 8) | Int(b[off + 3])
+        }
+        guard u16(base + 2) == 42 else { return 1 }
+        let ifd = base + u32(base + 4)
+        guard ifd + 2 <= b.count else { return 1 }
+        let count = u16(ifd)
+        for n in 0..<count {
+            let e = ifd + 2 + n * 12
+            guard e + 12 <= b.count else { break }
+            if u16(e) == 0x0112, u16(e + 2) == 3, u32(e + 4) >= 1 {
+                return u16(e + 8)
+            }
+        }
+        return 1
+    }
 
     // MARK: - 浏览
 
@@ -31,6 +102,7 @@ final class MediaBrowser: ObservableObject {
         isLoading = true
         defer { isLoading = false }
         items = []
+        orientationCache.removeAll()
         status = "正在读取相机存储…"
 
         // 1. 切到播放模式（走 WiFi 直连；失败也不阻塞，相机可能已经在播放模式）
