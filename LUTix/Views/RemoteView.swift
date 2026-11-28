@@ -174,14 +174,13 @@ struct RemoteView: View {
     private var viewfinderCorners: some View {
         GeometryReader { g in
             let w: CGFloat = 26, l: CGFloat = 3, m: CGFloat = 10
-            let c = Color.white.opacity(0.65)
-            Group {
-                Path { p in p.move(to: CGPoint(x: m, y: m + w)); p.addLine(to: CGPoint(x: m, y: m)); p.addLine(to: CGPoint(x: m + w, y: m)) }
-                Path { p in p.move(to: CGPoint(x: g.size.width - m - w, y: m)); p.addLine(to: CGPoint(x: g.size.width - m, y: m)); p.addLine(to: CGPoint(x: g.size.width - m, y: m + w)) }
-                Path { p in p.move(to: CGPoint(x: m, y: g.size.height - m - w)); p.addLine(to: CGPoint(x: m, y: g.size.height - m)); p.addLine(to: CGPoint(x: m + w, y: g.size.height - m)) }
-                Path { p in p.move(to: CGPoint(x: g.size.width - m - w, y: g.size.height - m)); p.addLine(to: CGPoint(x: g.size.width - m, y: g.size.height - m)); p.addLine(to: CGPoint(x: g.size.width - m, y: g.size.height - m - w)) }
+            Path { p in
+                p.move(to: CGPoint(x: m, y: m + w)); p.addLine(to: CGPoint(x: m, y: m)); p.addLine(to: CGPoint(x: m + w, y: m))
+                p.move(to: CGPoint(x: g.size.width - m - w, y: m)); p.addLine(to: CGPoint(x: g.size.width - m, y: m)); p.addLine(to: CGPoint(x: g.size.width - m, y: m + w))
+                p.move(to: CGPoint(x: m, y: g.size.height - m - w)); p.addLine(to: CGPoint(x: m, y: g.size.height - m)); p.addLine(to: CGPoint(x: m + w, y: g.size.height - m))
+                p.move(to: CGPoint(x: g.size.width - m - w, y: g.size.height - m)); p.addLine(to: CGPoint(x: g.size.width - m, y: g.size.height - m)); p.addLine(to: CGPoint(x: g.size.width - m, y: g.size.height - m - w))
             }
-            .stroke(c, style: StrokeStyle(lineWidth: l, lineCap: .round, lineJoin: .round))
+            .stroke(Color.white.opacity(0.65), style: StrokeStyle(lineWidth: l, lineCap: .round, lineJoin: .round))
         }
     }
 
