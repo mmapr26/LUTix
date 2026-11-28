@@ -14,6 +14,7 @@ final class GradeStore: ObservableObject {
 
 struct ContentView: View {
     @StateObject private var gradeStore = GradeStore()
+    @StateObject private var lutLibrary = LUTLibraryStore()
     @State private var tab = 0
 
     var body: some View {
@@ -31,6 +32,7 @@ struct ContentView: View {
         .tint(.orange)
         .preferredColorScheme(.light)
         .environmentObject(gradeStore)
+        .environmentObject(lutLibrary)
         .onChange(of: gradeStore.incomingToken) { _ in tab = 2 }
     }
 }
