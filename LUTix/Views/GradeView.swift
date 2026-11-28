@@ -19,10 +19,19 @@ struct GradeView: View {
     @State private var showOriginal = false
     @State private var message: String?
     @State private var renderTask: Task<Void, Never>?
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+    @State private var previewSize: CGSize = .zero
 
     var body: some View {
         VStack(spacing: 14) {
             previewArea
+
+            if photo != nil {
+                zoomControls
+            }
 
             lutLibrarySection
 
@@ -212,36 +221,162 @@ struct GradeView: View {
     // MARK: - 预览
 
     private var previewArea: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 12)
-                .fill(.quaternary)
-            if let base = photo {
-                let display = showOriginal ? base : (graded ?? base)
-                Image(uiImage: display)
-                    .resizable()
-                    .scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .onLongPressGesture(minimumDuration: .infinity, maximumDistance: 60,
-                                        pressing: { pressing in showOriginal = pressing },
-                                        perform: {})
-                    .overlay(alignment: .top) {
-                        if showOriginal {
-                            Text("原图").font(.caption.bold())
-                                .padding(.horizontal, 10).padding(.vertical, 4)
-                                .background(.black.opacity(0.6), in: Capsule())
-                                .foregroundColor(.white).padding(.top, 8)
-                        }
+        GeometryReader { geo in
+            ZStack {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(.quaternary)
+                if let base = photo {
+                    let display = showOriginal ? base : (graded ?? base)
+                    Image(uiImage: display)
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .scaleEffect(scale)
+                        .offset(offset)
+                        .onLongPressGesture(minimumDuration: .infinity, maximumDistance: 60,
+                                            pressing: { pressing in showOriginal = pressing },
+                                            perform: {})
+                        .gesture(
+                            MagnificationGesture()
+                                .onChanged { value in
+                                    showOriginal = false
+                                    scale = min(max(lastScale * value, 1), 4)
+                                }
+                                .onEnded { _ in
+                                    lastScale = scale
+                                    clampOffset()
+                                }
+                        )
+                        .simultaneousGesture(
+                            DragGesture()
+                                .onChanged { value in
+                                    showOriginal = false
+                                    offset = clampedOffset(CGSize(width: lastOffset.width + value.translation.width,
+                                                                  height: lastOffset.height + value.translation.height))
+                                }
+                                .onEnded { _ in
+                                    lastOffset = offset
+                                    clampOffset()
+                                }
+                        )
+                        .onTapGesture(count: 2) { resetZoom() }
+                } else {
+                    VStack(spacing: 8) {
+                        Image(systemName: "photo.badge.plus").font(.largeTitle).foregroundStyle(.secondary)
+                        Text("从相册选图，或插上读卡器从「文件 / SD卡」直接读卡里的照片")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center).padding(.horizontal)
                     }
-            } else {
-                VStack(spacing: 8) {
-                    Image(systemName: "photo.badge.plus").font(.largeTitle).foregroundStyle(.secondary)
-                    Text("从相册选图，或插上读卡器从「文件 / SD卡」直接读卡里的照片")
-                        .font(.footnote).foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center).padding(.horizontal)
                 }
             }
+            .overlay(alignment: .top) {
+                if showOriginal {
+                    Text("原图").font(.caption.bold())
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(.black.opacity(0.6), in: Capsule())
+                        .foregroundColor(.white).padding(.top, 8)
+                }
+            }
+            .onAppear { previewSize = geo.size }
+            .onChange(of: geo.size) { previewSize = $0 }
         }
         .frame(maxHeight: 420)
+    }
+
+    // MARK: - 放大 / 裁切
+
+    private var canCrop: Bool {
+        scale > 1.001 || abs(offset.width) > 1 || abs(offset.height) > 1
+    }
+
+    private var zoomControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                Button { zoomBy(-0.5) } label: { Image(systemName: "minus.magnifyingglass") }
+                    .buttonStyle(.bordered)
+                    .disabled(scale <= 1.001)
+                Text("\(Int(scale * 100))%")
+                    .font(.footnote.monospacedDigit())
+                    .frame(minWidth: 44)
+                    .onTapGesture { resetZoom() }
+                Button { zoomBy(0.5) } label: { Image(systemName: "plus.magnifyingglass") }
+                    .buttonStyle(.bordered)
+                    .disabled(scale >= 3.999)
+                Spacer()
+                Button("裁切为当前画面") { cropToVisible() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canCrop)
+            }
+            Text("双指捏合放大，拖动平移，双击还原；放大后点「裁切」只保留当前画面")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private var displayImageSize: CGSize? {
+        (graded ?? photo)?.size
+    }
+
+    private func maxOffset() -> CGSize {
+        guard let imgSize = displayImageSize, previewSize.width > 0 else { return .zero }
+        let fit = min(previewSize.width / imgSize.width, previewSize.height / imgSize.height)
+        let dispW = imgSize.width * fit, dispH = imgSize.height * fit
+        return CGSize(
+            width: max(0, (dispW * scale - previewSize.width) / 2),
+            height: max(0, (dispH * scale - previewSize.height) / 2)
+        )
+    }
+
+    private func clampedOffset(_ value: CGSize) -> CGSize {
+        let m = maxOffset()
+        return CGSize(
+            width: min(max(value.width, -m.width), m.width),
+            height: min(max(value.height, -m.height), m.height)
+        )
+    }
+
+    private func clampOffset() {
+        offset = clampedOffset(offset)
+        lastOffset = offset
+    }
+
+    private func resetZoom() {
+        scale = 1
+        lastScale = 1
+        offset = .zero
+        lastOffset = .zero
+    }
+
+    private func zoomBy(_ delta: CGFloat) {
+        scale = min(max(scale + delta, 1), 4)
+        lastScale = scale
+        clampOffset()
+    }
+
+    /// 按当前画面裁切原图：只保留预览框里看得见的那部分，裁完重新套 LUT
+    private func cropToVisible() {
+        guard let src = photo?.normalized(), let cg = src.cgImage else { return }
+        let imgW = src.size.width, imgH = src.size.height
+        guard imgW > 0, imgH > 0, previewSize.width > 0, previewSize.height > 0 else { return }
+        let fit = min(previewSize.width / imgW, previewSize.height / imgH)
+        let dispW = imgW * fit, dispH = imgH * fit
+        let cx = previewSize.width / 2 + offset.width
+        let cy = previewSize.height / 2 + offset.height
+        let halfW = dispW * scale / 2, halfH = dispH * scale / 2
+        let vx0 = max(0, cx - halfW), vx1 = min(previewSize.width, cx + halfW)
+        let vy0 = max(0, cy - halfH), vy1 = min(previewSize.height, cy + halfH)
+        guard vx1 > vx0, vy1 > vy0 else { return }
+        let px = CGFloat(cg.width) / imgW
+        let rect = CGRect(
+            x: (vx0 - (cx - halfW)) / (dispW * scale) * imgW * px,
+            y: (vy0 - (cy - halfH)) / (dispH * scale) * imgH * px,
+            width: (vx1 - vx0) / (dispW * scale) * imgW * px,
+            height: (vy1 - vy0) / (dispH * scale) * imgH * px
+        ).integral
+        guard let cropped = cg.cropping(to: rect) else { return }
+        photo = UIImage(cgImage: cropped, scale: src.scale, orientation: .up)
+        graded = nil
+        resetZoom()
+        scheduleRender()
     }
 
     // MARK: - 加载
