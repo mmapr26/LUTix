@@ -128,21 +128,49 @@ final class MediaBrowser: ObservableObject {
         }
 
         // 3. 根目录 → 各文件夹 → 收集媒体文件
-        let root = await browseObject(id: "0", cds: cds)
+        let root = await browseObjectRetrying(id: "0", cds: cds)
         var collected: [MediaItem] = root.items
-        for folder in root.containers.prefix(12) {
-            let sub = await browseObject(id: folder.id, cds: cds)
+        var incomplete: [String] = []
+        if root.total > 0 && root.items.count < root.total { incomplete.append("根目录") }
+        // 文件夹按标题排序、全部读（之前只读前 12 个，相机返回顺序不稳时数量忽多忽少）
+        for folder in root.containers.sorted(by: { $0.title < $1.title }).prefix(50) {
+            let sub = await browseObjectRetrying(id: folder.id, cds: cds)
             collected.append(contentsOf: sub.items)
+            if sub.total > 0 && sub.items.count < sub.total { incomplete.append(folder.title) }
         }
+
+        // 去重（相机偶尔会在根目录和文件夹里重复返回同一张）
+        var seen = Set<String>()
+        collected = collected.filter { seen.insert($0.id).inserted }
 
         collected.sort { $0.title > $1.title }
         items = collected
-        status = items.isEmpty ? "相机里没有找到照片（若相机在拍摄模式，请回到拍摄再进播放）" : "共 \(items.count) 个文件"
+        if items.isEmpty {
+            status = "相机里没有找到照片（若相机在拍摄模式，请回到拍摄再进播放）"
+        } else if incomplete.isEmpty {
+            status = "共 \(items.count) 个文件"
+        } else {
+            status = "共 \(items.count) 个文件，\(incomplete.count) 个文件夹没读全，点「读取相机存储」再试一次"
+        }
     }
 
     private struct BrowseResult {
         var items: [MediaItem] = []
         var containers: [(id: String, title: String)] = []
+        var total = 0
+    }
+
+    /// 单个文件夹的浏览失败会整文件夹丢掉（数量忽多忽少的主因），失败重读最多 3 次；
+    /// 取读到最多的一次，读全（items >= total）就停
+    private func browseObjectRetrying(id: String, cds: URL, attempts: Int = 3) async -> BrowseResult {
+        var best = BrowseResult()
+        for attempt in 0..<attempts {
+            let r = await browseObject(id: id, cds: cds)
+            if r.items.count > best.items.count { best = r }
+            if r.total > 0 && r.items.count >= r.total { break }
+            if attempt < attempts - 1 { try? await Task.sleep(nanoseconds: 300_000_000) }
+        }
+        return best
     }
 
     private func browseObject(id: String, cds: URL) async -> BrowseResult {
@@ -176,6 +204,7 @@ final class MediaBrowser: ObservableObject {
 
             let returned = Int(firstMatch("<NumberReturned>([^<]+)</NumberReturned>", in: text) ?? "0") ?? 0
             let total = Int(firstMatch("<TotalMatches>([^<]+)</TotalMatches>", in: text) ?? "0") ?? 0
+            result.total = total
             start += max(returned, 1)
             if returned == 0 || start >= total || start > 2000 { break }
         }
