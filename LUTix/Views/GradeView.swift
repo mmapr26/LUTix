@@ -19,6 +19,7 @@ struct GradeView: View {
     @State private var showOriginal = false
     @State private var message: String?
     @State private var renderTask: Task<Void, Never>?
+    @State private var renderSeq = 0
     @State private var scale: CGFloat = 1
     @State private var lastScale: CGFloat = 1
     @State private var offset: CGSize = .zero
@@ -415,7 +416,19 @@ struct GradeView: View {
 
     // MARK: - 渲染（带防抖）
 
+    /// 渲染串行化：滑杆一拖会连发几十次渲染，并发跑会同时占几份全分辨率内存还互相抢，
+    /// 之前就是这么闪退的；一次只跑一个，取消的直接丢掉，只用最新一次的结果
+    private actor RenderQueue {
+        func run(_ work: @escaping () -> UIImage?) throws -> UIImage? {
+            try Task.checkCancellation()
+            return work()
+        }
+    }
+    private static let renderQueue = RenderQueue()
+
     private func scheduleRender() {
+        renderSeq += 1
+        let seq = renderSeq
         renderTask?.cancel()
         guard let src = photo else { graded = nil; return }
         let l = lut
@@ -423,10 +436,12 @@ struct GradeView: View {
         renderTask = Task {
             try? await Task.sleep(nanoseconds: 60_000_000)
             if Task.isCancelled { return }
-            let result = await Task.detached(priority: .userInitiated) {
+            let result = try? await Self.renderQueue.run {
                 ImageRenderer.gradedImage(source: src, lut: l, intensity: k)
-            }.value
-            if !Task.isCancelled { graded = result }
+            }
+            if let result = result, !Task.isCancelled, seq == renderSeq {
+                graded = result
+            }
         }
     }
 
