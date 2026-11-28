@@ -4,6 +4,8 @@ import Photos
 import UniformTypeIdentifiers
 
 struct GradeView: View {
+    @EnvironmentObject private var gradeStore: GradeStore
+
     @State private var pickerItem: PhotosPickerItem?
     @State private var showPhotoFileImporter = false
     @State private var showLUTFileImporter = false
@@ -86,6 +88,14 @@ struct GradeView: View {
                 } else {
                     message = "照片读取失败"
                 }
+            }
+        }
+        .onChange(of: gradeStore.incomingToken) { _ in
+            // 浏览页「套用 LUT」递过来的原图：直接载入并渲染
+            if let img = gradeStore.incomingPhoto {
+                photo = img
+                message = nil
+                scheduleRender()
             }
         }
         .fileImporter(isPresented: $showPhotoFileImporter, allowedContentTypes: [.image]) { result in
