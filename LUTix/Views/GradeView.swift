@@ -10,7 +10,9 @@ struct GradeView: View {
     @State private var pickerItem: PhotosPickerItem?
     @State private var showPhotoFileImporter = false
     @State private var showLUTFileImporter = false
-    @State private var lutToDelete: SavedLUT?
+    @State private var lutToDelete: LibraryLUT?
+    @State private var lutCategory: LUTCategory = .all
+    @State private var activeLUTID: String?
 
     @State private var photo: UIImage?
     @State private var graded: UIImage?
@@ -141,81 +143,149 @@ struct GradeView: View {
                 message: Text("将从 LUT 库中移除该文件，此操作不可恢复。"),
                 primaryButton: .destructive(Text("删除")) {
                     lutLibrary.remove(item)
-                    if lut?.name == item.name {
+                    if activeLUTID == item.id {
                         lut = nil
+                        activeLUTID = nil
                         scheduleRender()
                     }
                 },
                 secondaryButton: .cancel()
             )
         }
+        .onAppear { lutLibrary.ensurePreviews() }
     }
 
     // MARK: - LUT 库
 
     private var lutLibrarySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("LUT 库")
                     .font(.subheadline.bold())
-                Text("\(lutLibrary.luts.count)")
+                Text("\(lutLibrary.allLUTs.count)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
+                // 备份：把自己上传的 LUT 一次全导出去存到「文件」App，
+                // 万一删 App 重装，装好再导入就回来了
+                if !lutLibrary.exportURLs.isEmpty {
+                    ShareLink(items: lutLibrary.exportURLs) {
+                        Label("备份", systemImage: "square.and.arrow.up")
+                            .font(.footnote)
+                    }
+                }
+                Button {
+                    showLUTFileImporter = true
+                } label: {
+                    Label("导入", systemImage: "plus")
+                        .font(.footnote)
+                }
             }
-            if lutLibrary.luts.isEmpty {
-                Text("还没有保存的 LUT，点 + 导入")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
+
+            // 分类筛选
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(lutLibrary.luts) { item in
-                        let isActive = lut?.name == item.name
+                    ForEach(LUTCategory.allCases, id: \.self) { cat in
+                        let isActive = lutCategory == cat
                         Button {
-                            applyLibraryLUT(item)
+                            lutCategory = cat
                         } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "wand.and.stars")
-                                Text(item.name).lineLimit(1)
-                            }
-                            .font(.footnote)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(isActive ? Color.orange : Color.white, in: Capsule())
-                            .foregroundColor(isActive ? .white : .primary)
-                        }
-                        .onLongPressGesture {
-                            lutToDelete = item
+                            Text(cat.rawValue)
+                                .font(.footnote)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(isActive ? Color.orange : Color.white, in: Capsule())
+                                .foregroundColor(isActive ? .white : .primary)
                         }
                     }
-                    Button {
-                        showLUTFileImporter = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "plus")
-                            Text("导入")
-                        }
-                        .font(.footnote)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.white, in: Capsule())
-                        .foregroundColor(.orange)
+                }
+            }
+
+            // 网格：每张卡是真实预览（LUT 套在测试图上的效果）+ 名字 + 风格说明
+            let items = lutLibrary.allLUTs.filter { lutCategory == .all || $0.category == lutCategory }
+            if items.isEmpty {
+                Text(lutCategory == .mine ? "还没有上传的 LUT，点右上角「导入」" : "这个分类下还没有 LUT")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                    ForEach(items) { item in
+                        lutCard(item)
                     }
                 }
             }
         }
     }
 
+    private func lutCard(_ item: LibraryLUT) -> some View {
+        let isActive = activeLUTID == item.id
+        return Button {
+            applyLibraryLUT(item)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack(alignment: .topTrailing) {
+                    if let preview = lutLibrary.previews[item.id] {
+                        Image(uiImage: preview)
+                            .resizable()
+                            .aspectRatio(16 / 10, contentMode: .fill)
+                            .frame(height: 64)
+                            .clipped()
+                    } else {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(Color.gray.opacity(0.15))
+                            .frame(height: 64)
+                    }
+                    if isActive {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundColor(.orange)
+                            .background(Color.white, in: Circle())
+                            .padding(6)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                HStack(spacing: 4) {
+                    Text(item.name)
+                        .font(.footnote.bold())
+                        .lineLimit(1)
+                    Spacer()
+                    Text(item.isBuiltin ? "内置" : "我的")
+                        .font(.caption2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(item.isBuiltin ? Color.gray.opacity(0.15) : Color.orange.opacity(0.15), in: Capsule())
+                        .foregroundColor(item.isBuiltin ? .secondary : .orange)
+                }
+                Text(item.tagline)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(8)
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(isActive ? Color.orange : Color.clear, lineWidth: 2)
+            )
+        }
+        .buttonStyle(.plain)
+        .onLongPressGesture {
+            // 只有自己上传的能长按删除，内置预设删不掉
+            if !item.isBuiltin {
+                lutToDelete = item
+            }
+        }
+    }
+
     /// 从库里取 LUT 直接应用到当前照片；没照片时只选 LUT，等照片载入后自动用这个 LUT
-    private func applyLibraryLUT(_ item: SavedLUT) {
+    private func applyLibraryLUT(_ item: LibraryLUT) {
         guard let loaded = lutLibrary.loadLUT(item) else {
             message = "LUT 读取失败：\(item.name)"
             return
         }
         lut = loaded
+        activeLUTID = item.id
         intensity = 1.0
-        message = nil
+        message = "已应用「\(item.name)」"
         scheduleRender()
     }
 
@@ -407,8 +477,12 @@ struct GradeView: View {
             lut = try CubeLUT.load(data: data, name: url.deletingPathExtension().lastPathComponent)
             intensity = 1.0
             scheduleRender()
-            // 顺手存进 LUT 库，下次直接从库里点选，不用重复上传
-            _ = lutLibrary.add(from: url)
+            // 顺手存进 LUT 库，下次直接从库里点选，不用重复上传；导完直接应用
+            if let saved = lutLibrary.add(from: url) {
+                activeLUTID = saved.id
+                message = "已导入并应用「\(saved.name)」"
+                lutLibrary.ensurePreviews()
+            }
         } catch {
             message = "LUT 导入失败：\(error.localizedDescription)"
         }
