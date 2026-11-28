@@ -8,16 +8,32 @@ import Network
 enum WiFiHTTP {
 
     /// 返回 (HTTP 状态码, 响应体)。连接失败/超时返回 nil。
+    /// maxBytes：只取响应体的前 maxBytes 字节就收工（读 JPEG 头里的 EXIF 用），
+    /// 服务器不支持 Range 时收到 maxBytes 就主动断开，不会把整张原图下下来。
     static func request(host: String, port: UInt16, method: String = "GET", path: String,
                         headers: [String: String] = [:], body: Data? = nil,
-                        timeout: Double = 8) async -> (status: Int, data: Data)? {
+                        timeout: Double = 8, maxBytes: Int? = nil) async -> (status: Int, data: Data)? {
         await withCheckedContinuation { continuation in
             let tx = Transaction(host: host, port: port, method: method, path: path,
-                                 headers: headers, body: body, timeout: timeout) { result in
+                                 headers: headers, body: body, timeout: timeout,
+                                 maxBytes: maxBytes) { result in
                 continuation.resume(returning: result)
             }
             tx.start()
         }
+    }
+
+    /// 只取响应体的前 maxBytes 字节（读 JPEG 头里的 EXIF 用）
+    static func getPrefix(url: URL, maxBytes: Int = 65536, timeout: Double = 8) async -> Data? {
+        guard let host = url.host else { return nil }
+        let port = UInt16(url.port ?? 80)
+        var path = url.path.isEmpty ? "/" : url.path
+        if let q = url.query { path += "?" + q }
+        guard let r = await request(host: host, port: port, method: "GET", path: path,
+                                    headers: ["Range": "bytes=0-\(maxBytes - 1)"],
+                                    timeout: timeout, maxBytes: maxBytes),
+              r.status == 200 || r.status == 206 else { return nil }
+        return r.data
     }
 
     /// 用完整 URL 发 GET，200 才返回 body，其他返回 nil。
@@ -49,6 +65,7 @@ enum WiFiHTTP {
         private let headers: [String: String]
         private let body: Data?
         private let timeout: Double
+        private let maxBytes: Int?
         private let onDone: ((status: Int, data: Data)?) -> Void
 
         private var conn: NWConnection?
@@ -60,6 +77,7 @@ enum WiFiHTTP {
 
         init(host: String, port: UInt16, method: String, path: String,
              headers: [String: String], body: Data?, timeout: Double,
+             maxBytes: Int? = nil,
              onDone: @escaping ((status: Int, data: Data)?) -> Void) {
             self.host = host
             self.port = port
@@ -68,6 +86,7 @@ enum WiFiHTTP {
             self.headers = headers
             self.body = body
             self.timeout = timeout
+            self.maxBytes = maxBytes
             self.onDone = onDone
         }
 
@@ -117,6 +136,7 @@ enum WiFiHTTP {
             conn?.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
                 guard let self = self else { return }
                 if let data = data, !data.isEmpty { self.buffer.append(data) }
+                if let result = self.prefixResult() { self.finish(result); return }
                 if let result = self.completeResult() { self.finish(result); return }
                 if isComplete || error != nil {
                     self.finish(self.resultFromClosedConnection())
@@ -124,6 +144,12 @@ enum WiFiHTTP {
                     self.receiveLoop()
                 }
             }
+        }
+
+        /// 只要前 maxBytes 字节 body 就够了（读 EXIF 头）：一到量就收工断开
+        private func prefixResult() -> (status: Int, data: Data)? {
+            guard let max = maxBytes, let (status, _, body) = splitResponse(), body.count >= max else { return nil }
+            return (status, Data(body.prefix(max)))
         }
 
         /// 按 Content-Length 判收全；chunked 或无 Content-Length 时返回 nil（继续等连接关闭）
