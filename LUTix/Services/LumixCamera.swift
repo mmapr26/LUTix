@@ -2,28 +2,32 @@ import Foundation
 import Network
 
 /// 一次性 HTTP 事务：绑定 WiFi 接口直发请求，绕开 iOS 对「无互联网」热点的路由劫持
+/// 注意：调用方必须强持有本对象直到 finish，否则 NWConnection 会被提前释放，
+/// 请求根本发不出去、continuation 永远不恢复——v4 卡死（日志停在 →、按钮一直灰）的根因。
 final class WiFiHTTPTransaction {
     private let conn: NWConnection
     private let continuation: CheckedContinuation<String, Never>
     private let path: String
     private let host: String
+    private let onFinish: (() -> Void)?
     private let lock = NSLock()
     private var done = false
     private var buffer = Data()
     private var timer: DispatchSourceTimer?
 
-    init(conn: NWConnection, path: String, host: String, continuation: CheckedContinuation<String, Never>) {
+    init(conn: NWConnection, path: String, host: String, continuation: CheckedContinuation<String, Never>, onFinish: (() -> Void)? = nil) {
         self.conn = conn
         self.path = path
         self.host = host
         self.continuation = continuation
+        self.onFinish = onFinish
     }
 
     func start(queue: DispatchQueue, timeout: Double) {
         let t = DispatchSource.makeTimerSource(queue: queue)
         t.schedule(deadline: .now() + timeout)
         t.setEventHandler { [weak self] in
-            self?.finish("error: 超时——手机 WiFi 未连接相机热点（192.168.54.1 不可达）")
+            self?.finish("error: 超时——相机无响应（热点还在吗？相机显示「等待连接」吗？）")
         }
         t.resume()
         timer = t
@@ -39,9 +43,10 @@ final class WiFiHTTPTransaction {
                     }
                 })
                 self.receiveLoop()
-            case .waiting(let err):
-                // WiFi 接口不可用时 NWConnection 会卡在 waiting，必须立即报错而不是傻等超时
-                self.finish("error: WiFi 通道不可用，请求根本没发出去（\(err)）→ 手机未连接相机热点")
+            case .waiting:
+                // 刚切热点时路由可能短暂未就绪，.waiting 常是瞬态的：
+                // 不要立刻判死刑，等定时器兜底（v4 在这里立即失败，刚连上热点就误杀）。
+                break
             case .failed(let err):
                 self.finish("error: \(err)（WiFi 未连上相机热点？）")
             case .cancelled:
@@ -57,6 +62,11 @@ final class WiFiHTTPTransaction {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             guard let self = self else { return }
             if let data = data, !data.isEmpty { self.buffer.append(data) }
+            // 相机若不主动断开连接，isComplete 永远等不到：按 Content-Length 判 body 收全就立即返回
+            if let body = self.completeBody() {
+                self.finish(body)
+                return
+            }
             if isComplete || error != nil {
                 if let body = self.extractBody() {
                     self.finish(body)
@@ -67,6 +77,17 @@ final class WiFiHTTPTransaction {
                 self.receiveLoop()
             }
         }
+    }
+
+    /// 按 Content-Length 判断 body 是否已收全；无 Content-Length 时返回 nil（继续等连接关闭）
+    private func completeBody() -> String? {
+        guard let headerEnd = buffer.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        let header = String(data: buffer.subdata(in: 0..<headerEnd.lowerBound), encoding: .utf8) ?? ""
+        guard let lengthLine = header.components(separatedBy: "\r\n").first(where: { $0.lowercased().hasPrefix("content-length:") }) else { return nil }
+        let length = Int(lengthLine.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) ?? 0
+        let bodyData = buffer.subdata(in: headerEnd.upperBound..<buffer.count)
+        guard bodyData.count >= length else { return nil }
+        return String(data: bodyData.prefix(length), encoding: .utf8)
     }
 
     private func extractBody() -> String? {
@@ -84,12 +105,15 @@ final class WiFiHTTPTransaction {
         guard !already else { return }
         timer?.cancel()
         conn.cancel()
+        onFinish?()
         continuation.resume(returning: result)
     }
 }
 
 /// LUMIX WiFi 遥控客户端（cam.cgi 协议，社区逆向，GX9 实测可用）
-/// 协议参考：github.com/cleverfox/lumixproto、hadim/lumitrol
+/// 协议参考：github.com/cleverfox/lumixproto、hadim/lumitrol，
+/// 握手轮询语义按 lumix-remote（sapoepsilon/lumix-remote）实测：相机收到 req_acc 后
+/// 先回 ok_under_research（屏上弹确认），用户在相机上按「是」后才回 ok,⋯，须 1 秒轮询等批准。
 @MainActor
 final class LumixCamera: ObservableObject {
     static let host = "192.168.54.1"
@@ -102,7 +126,11 @@ final class LumixCamera: ObservableObject {
     @Published var log: [String] = []
     /// WiFi 接口是否可用（手机连着相机热点时为 true）
     @Published var wifiReady = false
+    /// 握手已发出、正在等用户在相机屏幕上按「是」
+    @Published var approvalWaiting = false
     private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    /// 在途 HTTP 事务强引用：NWConnection 必须有人一直拿着，否则请求发不出去（见文件头注释）
+    private var activeTransaction: WiFiHTTPTransaction?
 
     /// LUMIX 认可的通用客户端 UUID（社区通用值，最后一段是 430C6）
     private let clientUUID = "4D454930-0100-1000-8001-02FA000430C6"
@@ -126,22 +154,26 @@ final class LumixCamera: ObservableObject {
     }
 
     /// 通过 WiFi 接口直发 HTTP GET，返回响应体
-    func request(_ query: String) async -> String {
+    func request(_ query: String, timeout: Double = 8, quiet: Bool = false) async -> String {
         let path = "/cam.cgi?" + query
-        appendLog("→ \(query)")
+        if !quiet { appendLog("→ \(query)") }
         guard wifiReady else {
             let msg = "✗ 手机未连接相机热点（WiFi 接口不可用）：请到 设置→WLAN 连接 GX9-XXXXXX"
-            appendLog(msg)
+            if !quiet { appendLog(msg) }
             return "error: \(msg)"
         }
         let result: String = await withCheckedContinuation { continuation in
             let params = NWParameters.tcp
             params.requiredInterfaceType = .wifi   // 关键：强制走 WiFi，杜绝蜂窝劫持
             let conn = NWConnection(host: NWEndpoint.Host(Self.host), port: 80, using: params)
-            let tx = WiFiHTTPTransaction(conn: conn, path: path, host: Self.host, continuation: continuation)
-            tx.start(queue: reqQueue, timeout: 5)
+            let tx = WiFiHTTPTransaction(conn: conn, path: path, host: Self.host, continuation: continuation) { [weak self] in
+                Task { @MainActor in self?.activeTransaction = nil }
+            }
+            // 强持有事务直到它 finish，否则 NWConnection 提前释放、请求永不发出（v4 根因）
+            self.activeTransaction = tx
+            tx.start(queue: reqQueue, timeout: timeout)
         }
-        appendLog("← \(result.prefix(400))")
+        if !quiet { appendLog("← \(result.prefix(400))") }
         return result
     }
 
@@ -149,9 +181,8 @@ final class LumixCamera: ObservableObject {
 
     func connect() async {
         busy = true
-        defer { busy = false }
+        defer { busy = false; approvalWaiting = false }
         // 先做体检：WiFi 接口不可用就别浪费时间敲相机了
-        var r = ""
         for wait in 1...10 {
             if wifiReady { break }
             if wait == 1 { appendLog("⏳ 等待手机连上相机热点…（设置→WLAN→GX9-XXXXXX）") }
@@ -161,24 +192,47 @@ final class LumixCamera: ObservableObject {
             appendLog("✗ 10 秒内没等到相机热点，连接取消。请先连 WiFi 再点连接相机")
             return
         }
-        // 刚连上相机热点时路由需要一两秒稳定，自动重试 3 次
-        for attempt in 1...3 {
-            r = await request("mode=accctrl&type=req_acc&value=\(clientUUID)&value2=LUTix")
-            if r.contains("ok") && !r.contains("Forbidden") { break }
-            if r.contains("Forbidden") { break }   // 相机明确拒绝，重试无意义
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
+        // 握手轮询：相机收到 req_acc 后先回 ok_under_research（屏上弹确认），
+        // 用户在相机上按「是」后才回 ok,⋯。单次请求应很快返回，靠 1 秒轮询等批准，窗口给足 60 秒。
+        // 成功体为纯文本 ok,<相机名>,remote,encrypted；XML 的 <result>ok</result> 是其他命令的格式。
+        let deadline = Date().addingTimeInterval(60)
+        var granted = false
+        var firstPoll = true
+        while Date() < deadline {
+            let r = await request("mode=accctrl&type=req_acc&value=\(clientUUID)&value2=LUTix", timeout: 8, quiet: !firstPoll)
+            firstPoll = false
+            let body = r.trimmingCharacters(in: .whitespacesAndNewlines)
+            if body.hasPrefix("ok,") || body == "ok" { granted = true; break }
+            if body.hasPrefix("ok_under_research") {
+                if !approvalWaiting {
+                    approvalWaiting = true
+                    appendLog("⏳ 相机正在等确认：请在相机屏幕上按「是」")
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                continue
+            }
+            if r.contains("Forbidden") {
+                appendLog("连接被相机拒绝（403）：请在相机屏幕上确认允许本设备连接")
+                return
+            }
+            if body.contains("err_user_refused") {
+                appendLog("相机拒绝了连接：请在相机上重新发起连接并按「是」")
+                return
+            }
+            // 超时/无响应：等 1 秒再试（相机可能刚切到等待界面）
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
-        // 相机成功时返回 <camrply><result>ok…；失败时返回 403 Forbidden 页面
-        connected = r.contains("ok") && !r.contains("Forbidden")
-        if connected {
-            _ = await request("mode=setsetting&type=device_name&value=LUTix")
-            await refreshState()
-            appendLog("✅ 握手成功，遥控就绪")
-        } else if r.contains("Forbidden") {
-            appendLog("连接被相机拒绝（403）：请在相机屏幕上确认允许本设备连接")
-        } else {
-            appendLog("连接失败：请确认手机 WLAN 已连接相机热点（GX9-XXXXXX）")
+        approvalWaiting = false
+        guard granted else {
+            // 放弃时通知相机取消等待，别让它一直挂着确认框
+            _ = await request("mode=accctrl&type=req_acc_can&value=\(clientUUID)", timeout: 5, quiet: true)
+            appendLog("连接超时（60 秒内相机未确认）：请确认相机显示「等待连接」，再点一次连接相机")
+            return
         }
+        connected = true
+        _ = await request("mode=setsetting&type=device_name&value=LUTix")
+        await refreshState()
+        appendLog("✅ 握手成功，遥控就绪")
     }
 
     func disconnect() async {
