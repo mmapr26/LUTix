@@ -115,24 +115,42 @@ final class MediaBrowser: ObservableObject {
             guard chunk.contains("</item>") else { continue }
             let title = firstMatch("<dc:title>([^<]*)</dc:title>", in: chunk) ?? ""
             let objID = firstMatch("id=\"([^\"]+)\"", in: chunk) ?? title
-            let resURLs = matches("<res[^>]*>([^<]+)</res>", in: chunk)
-            let protos = matches("<res[^>]*protocolInfo=\"([^\"]+)\"[^>]*>[^<]+</res>", in: chunk)
+            // 逐个 <res> 解析（属性和地址一一对应，不靠两个数组对位）
+            struct ResInfo { let url: URL; let proto: String; let size: Int }
+            var resList: [ResInfo] = []
+            if let re = try? NSRegularExpression(pattern: "<res([^>]*)>([^<]+)</res>", options: [.caseInsensitive]) {
+                let ns = chunk as NSString
+                for m in re.matches(in: chunk, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges > 2 {
+                    let attrs = ns.substring(with: m.range(at: 1))
+                    let raw = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces)
+                    guard let url = URL(string: raw) else { continue }
+                    let proto = firstMatch("protocolInfo=\"([^\"]+)\"", in: attrs) ?? ""
+                    let size = Int(firstMatch("size=\"(\\d+)\"", in: attrs) ?? "") ?? 0
+                    resList.append(ResInfo(url: url, proto: proto, size: size))
+                }
+            }
 
-            // 选原始文件：优先 JPG；缩略图选带缩略标记的 res
+            // 原图：JPG 里最大的那份；缩略图：优先带缩略标记的 res（JPEG_TN/JPEG_SM/thn/thm/thumb），
+            // 其次取 JPG 里最小的那份（相机常把小图也放在 res 里），最后才回落到原图。
+            // 回落到原图时缩略图等于整张几 MB 的原图下载，是浏览慢的主因。
+            let jpgs = resList.filter { $0.url.path.lowercased().hasSuffix(".jpg") || $0.url.path.lowercased().hasSuffix(".jpeg") }
             var download: URL?
             var thumb: URL?
-            for (i, raw) in resURLs.enumerated() {
-                guard let url = URL(string: raw.trimmingCharacters(in: .whitespaces)) else { continue }
-                let proto = i < protos.count ? protos[i] : ""
-                let path = url.path.lowercased()
-                if path.contains("thn") || path.contains("thumb") || proto.contains("JPEG_SM") {
-                    if thumb == nil { thumb = url }
-                } else if path.hasSuffix(".jpg") || path.hasSuffix(".jpeg") {
-                    if download == nil { download = url }
-                    if thumb == nil { thumb = url }
-                } else if path.hasSuffix(".mov") && download == nil {
-                    download = url
+            for r in resList {
+                let p = r.url.path.lowercased()
+                if p.contains("thn") || p.contains("thm") || p.contains("thumb")
+                    || r.proto.contains("JPEG_TN") || r.proto.contains("JPEG_SM") {
+                    if thumb == nil { thumb = r.url }
                 }
+            }
+            if let biggest = jpgs.max(by: { $0.size < $1.size }) { download = biggest.url }
+            if thumb == nil, let smallest = jpgs.min(by: { $0.size < $1.size }), smallest.url != download {
+                thumb = smallest.url
+            }
+            if thumb == nil { thumb = download }
+            if download == nil {
+                download = resList.first(where: { $0.url.path.lowercased().hasSuffix(".mov") })?.url
+                if thumb == nil { thumb = download }
             }
             if let dl = download {
                 result.items.append(MediaItem(id: objID, title: title, url: dl, thumbURL: thumb ?? dl))
@@ -170,6 +188,12 @@ final class MediaBrowser: ObservableObject {
             status = "保存失败：\(error.localizedDescription)"
             return "保存失败"
         }
+    }
+
+    /// 取原图（供浏览页「套用 LUT」直接递给调色页，不用先存相册再选一次）
+    func loadImage(_ item: MediaItem) async -> UIImage? {
+        guard let data = await WiFiHTTP.get(url: item.url, timeout: 30) else { return nil }
+        return UIImage(data: data)
     }
 
     // MARK: - 工具
