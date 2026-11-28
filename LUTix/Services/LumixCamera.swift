@@ -39,6 +39,9 @@ final class WiFiHTTPTransaction {
                     }
                 })
                 self.receiveLoop()
+            case .waiting(let err):
+                // WiFi 接口不可用时 NWConnection 会卡在 waiting，必须立即报错而不是傻等超时
+                self.finish("error: WiFi 通道不可用，请求根本没发出去（\(err)）→ 手机未连接相机热点")
             case .failed(let err):
                 self.finish("error: \(err)（WiFi 未连上相机热点？）")
             case .cancelled:
@@ -97,10 +100,25 @@ final class LumixCamera: ObservableObject {
     @Published var isRecording = false
     @Published var stateText = ""
     @Published var log: [String] = []
+    /// WiFi 接口是否可用（手机连着相机热点时为 true）
+    @Published var wifiReady = false
+    private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
 
     /// LUMIX 认可的通用客户端 UUID（社区通用值，最后一段是 430C6）
     private let clientUUID = "4D454930-0100-1000-8001-02FA000430C6"
     private let reqQueue = DispatchQueue(label: "lutix.http")
+
+    init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            let ok = path.status == .satisfied
+            Task { @MainActor in
+                guard let self = self, self.wifiReady != ok else { return }
+                self.wifiReady = ok
+                self.appendLog(ok ? "📶 WiFi 接口就绪" : "📴 WiFi 接口消失：手机已断开相机热点")
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "lutix.path"))
+    }
 
     private func appendLog(_ s: String) {
         log.insert(s, at: 0)
@@ -111,12 +129,17 @@ final class LumixCamera: ObservableObject {
     func request(_ query: String) async -> String {
         let path = "/cam.cgi?" + query
         appendLog("→ \(query)")
+        guard wifiReady else {
+            let msg = "✗ 手机未连接相机热点（WiFi 接口不可用）：请到 设置→WLAN 连接 GX9-XXXXXX"
+            appendLog(msg)
+            return "error: \(msg)"
+        }
         let result: String = await withCheckedContinuation { continuation in
             let params = NWParameters.tcp
             params.requiredInterfaceType = .wifi   // 关键：强制走 WiFi，杜绝蜂窝劫持
             let conn = NWConnection(host: NWEndpoint.Host(Self.host), port: 80, using: params)
             let tx = WiFiHTTPTransaction(conn: conn, path: path, host: Self.host, continuation: continuation)
-            tx.start(queue: reqQueue, timeout: 6)
+            tx.start(queue: reqQueue, timeout: 5)
         }
         appendLog("← \(result.prefix(400))")
         return result
@@ -127,8 +150,18 @@ final class LumixCamera: ObservableObject {
     func connect() async {
         busy = true
         defer { busy = false }
-        // 刚连上相机热点时路由需要一两秒稳定，自动重试 3 次
+        // 先做体检：WiFi 接口不可用就别浪费时间敲相机了
         var r = ""
+        for wait in 1...10 {
+            if wifiReady { break }
+            if wait == 1 { appendLog("⏳ 等待手机连上相机热点…（设置→WLAN→GX9-XXXXXX）") }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        guard wifiReady else {
+            appendLog("✗ 10 秒内没等到相机热点，连接取消。请先连 WiFi 再点连接相机")
+            return
+        }
+        // 刚连上相机热点时路由需要一两秒稳定，自动重试 3 次
         for attempt in 1...3 {
             r = await request("mode=accctrl&type=req_acc&value=\(clientUUID)&value2=LUTix")
             if r.contains("ok") && !r.contains("Forbidden") { break }
