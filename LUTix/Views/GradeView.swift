@@ -5,10 +5,12 @@ import UniformTypeIdentifiers
 
 struct GradeView: View {
     @EnvironmentObject private var gradeStore: GradeStore
+    @EnvironmentObject private var lutLibrary: LUTLibraryStore
 
     @State private var pickerItem: PhotosPickerItem?
     @State private var showPhotoFileImporter = false
     @State private var showLUTFileImporter = false
+    @State private var lutToDelete: SavedLUT?
 
     @State private var photo: UIImage?
     @State private var graded: UIImage?
@@ -21,6 +23,8 @@ struct GradeView: View {
     var body: some View {
         VStack(spacing: 14) {
             previewArea
+
+            lutLibrarySection
 
             if let lut = lut {
                 VStack(spacing: 4) {
@@ -121,6 +125,88 @@ struct GradeView: View {
                 message = error.localizedDescription
             }
         }
+        .alert(item: $lutToDelete) { item in
+            Alert(
+                title: Text("删除 LUT「\(item.name)」？"),
+                message: Text("将从 LUT 库中移除该文件，此操作不可恢复。"),
+                primaryButton: .destructive(Text("删除")) {
+                    lutLibrary.remove(item)
+                    if lut?.name == item.name {
+                        lut = nil
+                        scheduleRender()
+                    }
+                },
+                secondaryButton: .cancel()
+            )
+        }
+    }
+
+    // MARK: - LUT 库
+
+    private var lutLibrarySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("LUT 库")
+                    .font(.subheadline.bold())
+                Text("\(lutLibrary.luts.count)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            if lutLibrary.luts.isEmpty {
+                Text("还没有保存的 LUT，点 + 导入")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(lutLibrary.luts) { item in
+                        let isActive = lut?.name == item.name
+                        Button {
+                            applyLibraryLUT(item)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "wand.and.stars")
+                                Text(item.name).lineLimit(1)
+                            }
+                            .font(.footnote)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(isActive ? Color.orange : Color.white, in: Capsule())
+                            .foregroundColor(isActive ? .white : .primary)
+                        }
+                        .onLongPressGesture {
+                            lutToDelete = item
+                        }
+                    }
+                    Button {
+                        showLUTFileImporter = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "plus")
+                            Text("导入")
+                        }
+                        .font(.footnote)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.white, in: Capsule())
+                        .foregroundColor(.orange)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 从库里取 LUT 直接应用到当前照片；没照片时只选 LUT，等照片载入后自动用这个 LUT
+    private func applyLibraryLUT(_ item: SavedLUT) {
+        guard let loaded = lutLibrary.loadLUT(item) else {
+            message = "LUT 读取失败：\(item.name)"
+            return
+        }
+        lut = loaded
+        intensity = 1.0
+        message = nil
+        scheduleRender()
     }
 
     // MARK: - 预览
@@ -185,6 +271,8 @@ struct GradeView: View {
             lut = try CubeLUT.load(data: data, name: url.deletingPathExtension().lastPathComponent)
             intensity = 1.0
             scheduleRender()
+            // 顺手存进 LUT 库，下次直接从库里点选，不用重复上传
+            _ = lutLibrary.add(from: url)
         } catch {
             message = "LUT 导入失败：\(error.localizedDescription)"
         }
