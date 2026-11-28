@@ -60,10 +60,15 @@ extension UIImage {
         }
     }
 
-    /// 把方向扶正成 .up（重绘一张）
+    /// 把方向扶正成 .up（重绘一张）。
+    /// 注意：UIGraphicsImageRenderer 默认用屏幕 scale（iPhone 上是 3 倍），
+    /// 20MP 的竖拍照片会画出 9 倍像素的位图（几百 MB），直接被系统杀掉闪退；
+    /// 这里强制 scale = 1，只按原图像素画一张。
     func normalized() -> UIImage {
         guard imageOrientation != .up else { return self }
-        return UIGraphicsImageRenderer(size: size).image { _ in
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
             draw(in: CGRect(origin: .zero, size: size))
         }
     }
