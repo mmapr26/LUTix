@@ -27,14 +27,14 @@ struct RemoteView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
                 }
                 consoleSection
             }
             .padding(.horizontal)
             .padding(.vertical, 8)
         }
-        .background(Color.black)
+        .background(Color(.systemGroupedBackground))
         .navigationTitle("遥控拍摄")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -46,9 +46,9 @@ struct RemoteView: View {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10)
-                        .fill(Color.white.opacity(0.08))
+                        .fill(Color.black.opacity(0.06))
                         .frame(width: 44, height: 44)
-                    Image(systemName: "camera.fill").font(.title3).foregroundColor(.white)
+                    Image(systemName: "camera.fill").font(.title3).foregroundColor(.black)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("LUMIX GX9").font(.headline)
@@ -107,7 +107,8 @@ struct RemoteView: View {
             .font(.footnote)
         }
         .padding(12)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
+        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
     }
 
     private func toggleConnection() async {
@@ -224,8 +225,9 @@ struct RemoteView: View {
                 Task { await camera.takePhoto() }
             } label: {
                 ZStack {
-                    Circle().stroke(.white, lineWidth: 4).frame(width: 92, height: 92)
+                    Circle().stroke(Color.gray.opacity(0.45), lineWidth: 4).frame(width: 92, height: 92)
                     Circle().fill(.white).frame(width: 74, height: 74)
+                        .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
                 }
             }
             .disabled(!camera.connected || camera.busy)
@@ -236,9 +238,9 @@ struct RemoteView: View {
                 Task { await camera.refreshState() }
             } label: {
                 Image(systemName: "arrow.clockwise")
-                    .foregroundColor(.white)
+                    .foregroundColor(.black)
                     .frame(width: 56, height: 56)
-                    .background(Color.white.opacity(0.12), in: Circle())
+                    .background(Color.black.opacity(0.06), in: Circle())
             }
             .disabled(!camera.connected)
         }
@@ -286,7 +288,7 @@ struct RemoteView: View {
     private func paramMenu<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         Menu(title) { content() }
             .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(Color.white.opacity(0.1), in: Capsule())
+            .background(Color.black.opacity(0.06), in: Capsule())
     }
 
     // MARK: - 控制台（默认收起）
