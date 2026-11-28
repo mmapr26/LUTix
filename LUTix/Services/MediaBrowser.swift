@@ -3,6 +3,9 @@ import UIKit
 import Photos
 
 /// LUMIX 相机存储浏览（UPnP ContentDirectory，对应 Lumitrol 的浏览/下载功能）
+/// v6：全部 HTTP 走 WiFiHTTP（NWConnection 绑 WiFi 直发），不再用 URLSession——
+/// 普通 URLSession 在「无互联网」热点上会被 iOS 路由劫持（v4 cam.cgi 同款问题），
+/// dd.xml / CDS 探测不到，浏览页报「无法访问相机存储」。
 struct MediaItem: Identifiable, Hashable {
     let id: String
     let title: String
@@ -19,15 +22,8 @@ final class MediaBrowser: ObservableObject {
     @Published var status = ""
     @Published var isLoading = false
 
-    private let session: URLSession
-    private let base = "http://192.168.54.1"
-
-    init() {
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 8
-        cfg.timeoutIntervalForResource = 60
-        session = URLSession(configuration: cfg)
-    }
+    private let host = LumixCamera.host
+    private let cdsPort: UInt16 = 60606
 
     // MARK: - 浏览
 
@@ -37,23 +33,22 @@ final class MediaBrowser: ObservableObject {
         items = []
         status = "正在读取相机存储…"
 
-        // 1. 切到播放模式
-        _ = try? await session.data(from: URL(string: "\(base)/cam.cgi?mode=camcmd&value=playmode")!)
+        // 1. 切到播放模式（走 WiFi 直连；失败也不阻塞，相机可能已经在播放模式）
+        _ = await WiFiHTTP.request(host: host, port: 80, method: "GET",
+                                   path: "/cam.cgi?mode=camcmd&value=playmode", timeout: 5)
 
         // 2. 探测 CDS_control 端点（部分固件需要 UDN 路径段）
         var cdsURL: URL?
-        if let (dd, _) = try? await session.data(from: URL(string: "\(base):60606/dd.xml")!),
+        if let dd = await WiFiHTTP.get(url: URL(string: "http://\(host):\(cdsPort)/dd.xml")!, timeout: 8),
            let text = String(data: dd, encoding: .utf8),
            let udn = firstMatch("<UDN>([^<]+)</UDN>", in: text) {
             let id = udn.replacingOccurrences(of: "uuid:", with: "")
-            cdsURL = URL(string: "\(base):60606/\(id)/Server0/CDS_control")
-            if await probe(cdsURL) == nil {
-                cdsURL = nil
-            }
+            let cand = URL(string: "http://\(host):\(cdsPort)/\(id)/Server0/CDS_control")!
+            if await WiFiHTTP.reachable(url: cand, timeout: 5) { cdsURL = cand }
         }
         if cdsURL == nil {
-            let fallback = URL(string: "\(base):60606/Server0/CDS_control")!
-            if await probe(fallback) != nil { cdsURL = fallback }
+            let fallback = URL(string: "http://\(host):\(cdsPort)/Server0/CDS_control")!
+            if await WiFiHTTP.reachable(url: fallback, timeout: 5) { cdsURL = fallback }
         }
         guard let cds = cdsURL else {
             status = "无法访问相机存储：请先在「遥控」页连接相机（需连上相机 WiFi 热点）"
@@ -71,13 +66,6 @@ final class MediaBrowser: ObservableObject {
         collected.sort { $0.title > $1.title }
         items = collected
         status = items.isEmpty ? "相机里没有找到照片（若相机在拍摄模式，请回到拍摄再进播放）" : "共 \(items.count) 个文件"
-    }
-
-    private func probe(_ url: URL?) async -> Data? {
-        guard let url = url else { return nil }
-        guard let (data, resp) = try? await session.data(from: url) as? (Data, URLResponse),
-              let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return nil }
-        return data
     }
 
     private struct BrowseResult {
@@ -104,14 +92,12 @@ final class MediaBrowser: ObservableObject {
             </s:Body>
             </s:Envelope>
             """
-            var req = URLRequest(url: cds)
-            req.httpMethod = "POST"
-            req.httpBody = soap.data(using: .utf8)
-            req.setValue("text/xml; charset=\"utf-8\"", forHTTPHeaderField: "Content-Type")
-            req.setValue("\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\"", forHTTPHeaderField: "SOAPACTION")
-
-            guard let (data, _) = try? await session.data(for: req),
-                  let text = String(data: data, encoding: .utf8) else { break }
+            guard let r = await WiFiHTTP.request(host: host, port: cdsPort, method: "POST", path: cds.path,
+                                                 headers: ["Content-Type": "text/xml; charset=\"utf-8\"",
+                                                           "SOAPACTION": "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\""],
+                                                 body: soap.data(using: .utf8), timeout: 15),
+                  r.status == 200,
+                  let text = String(data: r.data, encoding: .utf8) else { break }
             let didl = unescape(firstMatch("<Result>([^<]*)</Result>", in: text) ?? "")
 
             parseDIDL(didl, into: &result)
@@ -166,8 +152,7 @@ final class MediaBrowser: ObservableObject {
 
     func download(_ item: MediaItem) async -> String {
         status = "下载中：\(item.title)"
-        guard let (data, resp) = try? await session.data(from: item.url),
-              let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+        guard let data = await WiFiHTTP.get(url: item.url, timeout: 30) else {
             status = "下载失败：\(item.title)"
             return "下载失败"
         }
