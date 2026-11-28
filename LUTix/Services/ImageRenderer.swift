@@ -9,12 +9,28 @@ enum ImageRenderer {
         .outputColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!
     ])
 
+    /// UIImage.Orientation → EXIF 方向值（1–8），供 CIImage.oriented 用
+    static func exifOrientation(of o: UIImage.Orientation) -> Int32 {
+        switch o {
+        case .up: return 1
+        case .upMirrored: return 2
+        case .down: return 3
+        case .downMirrored: return 4
+        case .leftMirrored: return 5
+        case .left: return 8
+        case .rightMirrored: return 7
+        case .right: return 6
+        @unknown default: return 1
+        }
+    }
+
     /// 套用 LUT 并按强度混合；maxPixel 用于预览降采样（省内存），导出时传大值保全分辨率
     static func gradedImage(source: UIImage, lut: CubeLUT?, intensity: Double, maxPixel: CGFloat = 2400) -> UIImage? {
-        // 先把方向扶正：UIImage 的 orientation 只在显示时生效，CIImage(image:) 会丢掉它，
-        // 竖拍照片不扶正的话调完色导出会横过来
-        let upright = source.normalized()
-        guard var ci = CIImage(image: upright) else { return nil }
+        // 方向在 CI 管线里扶正（Core Image 线程安全）：竖拍照片不扶正的话调完色导出会横过来。
+        // 之前用 UIGraphicsImageRenderer 重绘扶正，那是 UIKit 画图，只能在主线程跑；
+        // 渲染在后台线程跑，滑杆一拖就并发画图闪退，竖拍原图还会画出多倍像素位图。
+        guard let cg = source.cgImage else { return nil }
+        var ci = CIImage(cgImage: cg).oriented(forExifOrientation: exifOrientation(of: source.imageOrientation))
 
         let scale = min(1, maxPixel / max(ci.extent.width, ci.extent.height))
         if scale < 1 {
@@ -61,16 +77,14 @@ extension UIImage {
     }
 
     /// 把方向扶正成 .up（重绘一张）。
-    /// 注意：UIGraphicsImageRenderer 默认用屏幕 scale（iPhone 上是 3 倍），
-    /// 20MP 的竖拍照片会画出 9 倍像素的位图（几百 MB），直接被系统杀掉闪退；
-    /// 这里强制 scale = 1，只按原图像素画一张。
+    /// 用 Core Image 扶正（线程安全）：UIGraphicsImageRenderer 是 UIKit 画图，
+    /// 只能在主线程跑，在后台线程（渲染/缩略图）里调用会闪退；默认 scale 还是 3 倍，
+    /// 20MP 竖拍照片会画出 9 倍像素位图。CI 扶正按原图像素出图，不爆内存。
     func normalized() -> UIImage {
-        guard imageOrientation != .up else { return self }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            draw(in: CGRect(origin: .zero, size: size))
-        }
+        guard imageOrientation != .up, let cg = cgImage else { return self }
+        let ci = CIImage(cgImage: cg).oriented(forExifOrientation: ImageRenderer.exifOrientation(of: imageOrientation))
+        guard let out = ImageRenderer.context.createCGImage(ci, from: ci.extent) else { return self }
+        return UIImage(cgImage: out)
     }
 
     /// 缩略图：取原始像素（cgImage 不带方向），按原图的 EXIF 方向扶正
