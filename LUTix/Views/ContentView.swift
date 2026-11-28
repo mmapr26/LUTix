@@ -18,19 +18,20 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: $tab) {
-            GradeView()
-                .tabItem { Label("调色", systemImage: "camera.filters") }
-                .tag(0)
             RemoteView()
                 .tabItem { Label("遥控", systemImage: "camera.fill") }
-                .tag(1)
+                .tag(0)
             MediaBrowserView()
                 .tabItem { Label("浏览", systemImage: "photo.on.rectangle.angled") }
+                .tag(1)
+            GradeView()
+                .tabItem { Label("调色", systemImage: "camera.filters") }
                 .tag(2)
         }
         .tint(.orange)
+        .preferredColorScheme(.dark)
         .environmentObject(gradeStore)
-        .onChange(of: gradeStore.incomingToken) { _ in tab = 0 }
+        .onChange(of: gradeStore.incomingToken) { _ in tab = 2 }
     }
 }
 
