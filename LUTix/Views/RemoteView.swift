@@ -43,7 +43,7 @@ struct RemoteView: View {
                     .frame(width: 10, height: 10)
                 Text(camera.connected ? "已连接" : "未连接")
                 Spacer()
-                Button(camera.connected ? "断开" : "连接相机") {
+                Button(camera.busy ? "连接中…" : (camera.connected ? "断开" : "连接相机")) {
                     Task { await toggleConnection() }
                 }
                 .buttonStyle(.borderedProminent)
@@ -61,6 +61,19 @@ struct RemoteView: View {
             .padding(8)
             .background(camera.wifiReady ? Color.green.opacity(0.1) : Color.red.opacity(0.1),
                         in: RoundedRectangle(cornerRadius: 8))
+            // 批准提示：握手已发出，等用户在相机屏幕上按「是」
+            if camera.approvalWaiting {
+                HStack(spacing: 8) {
+                    Image(systemName: "hand.tap")
+                        .foregroundStyle(.orange)
+                    Text("已发送连接请求，请在相机屏幕上按「是」")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                    Spacer()
+                }
+                .padding(8)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
             if showGuide {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("① 相机菜单 → 设置 → WiFi → WiFi功能 → 新连接 → 遥控拍摄和查看，等相机显示「等待连接」")
