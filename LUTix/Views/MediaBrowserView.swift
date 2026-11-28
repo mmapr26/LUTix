@@ -1,6 +1,31 @@
 import SwiftUI
 import PhotosUI
 
+/// 经 WiFi 直连取图的缩略图：AsyncImage 走系统 URLSession，在「无互联网」热点上会被路由劫持拿不到图，
+/// v6 起缩略图也走 WiFiHTTP。
+struct WiFiThumbImage: View {
+    let url: URL?
+    var contentMode: ContentMode = .fill
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
+            } else {
+                ProgressView()
+            }
+        }
+        .task(id: url) {
+            guard let url, image == nil else { return }
+            if let data = await WiFiHTTP.get(url: url, timeout: 10),
+               let img = UIImage(data: data) {
+                image = img
+            }
+        }
+    }
+}
+
 struct MediaBrowserView: View {
     @StateObject private var browser = MediaBrowser()
     @State private var selectedItem: MediaItem?
@@ -62,18 +87,7 @@ struct MediaBrowserView: View {
     private func thumbnail(for item: MediaItem) -> some View {
         ZStack {
             RoundedRectangle(cornerRadius: 8).fill(.quaternary)
-            AsyncImage(url: item.thumbURL) { phase in
-                switch phase {
-                case .success(let image):
-                    image.resizable().scaledToFill()
-                case .failure:
-                    Image(systemName: "photo").foregroundStyle(.secondary)
-                case .empty:
-                    ProgressView()
-                @unknown default:
-                    Image(systemName: "photo").foregroundStyle(.secondary)
-                }
-            }
+            WiFiThumbImage(url: item.thumbURL, contentMode: .fill)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             if item.isVideo {
                 Image(systemName: "play.circle.fill")
@@ -100,14 +114,8 @@ struct MediaDetailSheet: View {
     var body: some View {
         NavigationView {
             VStack(spacing: 16) {
-                AsyncImage(url: item.thumbURL) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFit()
-                    default:
-                        ProgressView().frame(maxHeight: 300)
-                    }
-                }
+                WiFiThumbImage(url: item.thumbURL, contentMode: .fit)
+                    .frame(maxHeight: 300)
                 Text(item.title).font(.headline)
                 Button {
                     Task { result = await browser.download(item) }
