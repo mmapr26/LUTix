@@ -35,7 +35,7 @@ struct GradeView: View {
                         .onChange(of: intensity) { _ in scheduleRender() }
                 }
                 .padding(10)
-                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
             } else {
                 Button {
                     showLUTFileImporter = true
@@ -80,7 +80,7 @@ struct GradeView: View {
             Spacer(minLength: 0)
         }
         .padding()
-        .background(Color.black)
+        .background(Color(.systemGroupedBackground))
         .navigationTitle("LUT 调色")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: pickerItem) { newItem in
