@@ -1,16 +1,36 @@
 import SwiftUI
 
+/// 跨 tab 递照片：浏览页「套用 LUT」把原图递给调色页，并自动切过去
+@MainActor
+final class GradeStore: ObservableObject {
+    @Published var incomingPhoto: UIImage?
+    @Published var incomingToken = 0
+
+    func send(_ image: UIImage) {
+        incomingPhoto = image
+        incomingToken += 1
+    }
+}
+
 struct ContentView: View {
+    @StateObject private var gradeStore = GradeStore()
+    @State private var tab = 0
+
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             GradeView()
                 .tabItem { Label("调色", systemImage: "camera.filters") }
+                .tag(0)
             RemoteView()
                 .tabItem { Label("遥控", systemImage: "camera.fill") }
+                .tag(1)
             MediaBrowserView()
                 .tabItem { Label("浏览", systemImage: "photo.on.rectangle.angled") }
+                .tag(2)
         }
         .tint(.orange)
+        .environmentObject(gradeStore)
+        .onChange(of: gradeStore.incomingToken) { _ in tab = 0 }
     }
 }
 
