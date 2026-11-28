@@ -11,7 +11,10 @@ enum ImageRenderer {
 
     /// 套用 LUT 并按强度混合；maxPixel 用于预览降采样（省内存），导出时传大值保全分辨率
     static func gradedImage(source: UIImage, lut: CubeLUT?, intensity: Double, maxPixel: CGFloat = 2400) -> UIImage? {
-        guard var ci = CIImage(image: source) else { return nil }
+        // 先把方向扶正：UIImage 的 orientation 只在显示时生效，CIImage(image:) 会丢掉它，
+        // 竖拍照片不扶正的话调完色导出会横过来
+        let upright = source.normalized()
+        guard var ci = CIImage(image: upright) else { return nil }
 
         let scale = min(1, maxPixel / max(ci.extent.width, ci.extent.height))
         if scale < 1 {
@@ -39,5 +42,36 @@ enum ImageRenderer {
 
         guard let cg = context.createCGImage(ci, from: ci.extent) else { return nil }
         return UIImage(cgImage: cg)
+    }
+}
+
+extension UIImage {
+    /// EXIF 方向值（1–8）转 UIImage.Orientation
+    static func orientation(fromExif value: Int) -> UIImage.Orientation {
+        switch value {
+        case 2: return .upMirrored
+        case 3: return .down
+        case 4: return .downMirrored
+        case 5: return .leftMirrored
+        case 6: return .right
+        case 7: return .rightMirrored
+        case 8: return .left
+        default: return .up
+        }
+    }
+
+    /// 把方向扶正成 .up（重绘一张）
+    func normalized() -> UIImage {
+        guard imageOrientation != .up else { return self }
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+
+    /// 缩略图：取原始像素（cgImage 不带方向），按原图的 EXIF 方向扶正
+    static func thumbnail(data: Data, exifOrientation: Int) -> UIImage? {
+        guard let cg = UIImage(data: data)?.cgImage else { return nil }
+        let oriented = UIImage(cgImage: cg, scale: 1, orientation: orientation(fromExif: exifOrientation))
+        return oriented.normalized()
     }
 }
