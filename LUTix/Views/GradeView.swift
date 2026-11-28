@@ -24,7 +24,9 @@ struct GradeView: View {
 
             if let lut = lut {
                 VStack(spacing: 4) {
-                    HStack {
+                    HStack(spacing: 8) {
+                        Image(systemName: "wand.and.stars")
+                            .foregroundColor(.orange)
                         Text(lut.name).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                         Spacer()
                         Text("\(Int(intensity * 100))%").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
@@ -32,6 +34,8 @@ struct GradeView: View {
                     Slider(value: $intensity, in: 0...1)
                         .onChange(of: intensity) { _ in scheduleRender() }
                 }
+                .padding(10)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
             } else {
                 Button {
                     showLUTFileImporter = true
@@ -76,7 +80,9 @@ struct GradeView: View {
             Spacer(minLength: 0)
         }
         .padding()
+        .background(Color.black)
         .navigationTitle("LUT 调色")
+        .navigationBarTitleDisplayMode(.inline)
         .onChange(of: pickerItem) { newItem in
             guard let item = newItem else { return }
             Task {
