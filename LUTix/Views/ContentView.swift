@@ -29,7 +29,7 @@ struct ContentView: View {
                 .tag(2)
         }
         .tint(.orange)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(.light)
         .environmentObject(gradeStore)
         .onChange(of: gradeStore.incomingToken) { _ in tab = 2 }
     }
