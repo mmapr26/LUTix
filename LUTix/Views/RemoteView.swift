@@ -8,13 +8,14 @@ struct RemoteView: View {
     @State private var ev = EVOption.all[12] // 0 EV
     @State private var aperture: Double = 2.8
     @State private var showGuide = true
+    @State private var showConsole = false
 
     private let isoOptions = ["auto", "100", "200", "400", "800", "1600", "3200", "6400", "12800", "25600"]
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
-                connectionBar
+            VStack(spacing: 14) {
+                cameraCard
                 liveViewArea
                 shutterControls
                 parameterControls
@@ -25,25 +26,42 @@ struct RemoteView: View {
                             .foregroundStyle(.secondary).lineLimit(6)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
                 }
-                console
+                consoleSection
             }
-            .padding()
+            .padding(.horizontal)
+            .padding(.vertical, 8)
         }
-        .navigationTitle("相机遥控")
+        .background(Color.black)
+        .navigationTitle("遥控拍摄")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
-    // MARK: - 连接
+    // MARK: - 相机卡片（Lumix Lab 风格：机身 + 状态 + 连接按钮）
 
-    private var connectionBar: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Circle()
-                    .fill(camera.connected ? Color.green : Color.gray)
-                    .frame(width: 10, height: 10)
-                Text(camera.connected ? "已连接" : "未连接")
+    private var cameraCard: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color.white.opacity(0.08))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: "camera.fill").font(.title3).foregroundColor(.white)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("LUMIX GX9").font(.headline)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(camera.connected ? Color.green : Color.gray)
+                            .frame(width: 8, height: 8)
+                        Text(camera.connected ? "已连接 · WiFi 遥控" : "未连接")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 Spacer()
-                Button(camera.busy ? "连接中…" : (camera.connected ? "断开" : "连接相机")) {
+                Button(camera.busy ? "连接中…" : (camera.connected ? "断开" : "连接")) {
                     Task { await toggleConnection() }
                 }
                 .buttonStyle(.borderedProminent)
@@ -74,20 +92,22 @@ struct RemoteView: View {
                 .padding(8)
                 .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
             }
-            if showGuide {
+            DisclosureGroup("连接步骤", isExpanded: $showGuide) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("① 相机菜单 → 设置 → WiFi → WiFi功能 → 新连接 → 遥控拍摄和查看，等相机显示「等待连接」")
                     Text("② 手机「设置 → WLAN」连接相机热点 GX9-XXXXXX（无互联网选「仍然连接」；看上方体检条变绿）")
-                    Text("③ 体检条变绿后点「连接相机」，相机屏幕若弹确认选「是」")
+                    Text("③ 体检条变绿后点「连接」，相机屏幕若弹确认选「是」")
                     Text("④ 拍完的照片在「浏览」页可直接下载")
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                .padding(.top, 4)
             }
+            .font(.footnote)
         }
+        .padding(12)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func toggleConnection() async {
@@ -104,7 +124,7 @@ struct RemoteView: View {
         }
     }
 
-    // MARK: - 实时取景 + 触屏对焦
+    // MARK: - 实时取景 + 触屏对焦（取景框角标 + 底部参数 HUD）
 
     private var liveViewArea: some View {
         GeometryReader { geo in
@@ -126,6 +146,7 @@ struct RemoteView: View {
                             .font(.footnote).foregroundStyle(.gray)
                     }
                 }
+                viewfinderCorners
                 if camera.isRecording {
                     Text("● REC")
                         .font(.caption.bold()).foregroundColor(.white)
@@ -134,10 +155,42 @@ struct RemoteView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .padding(10)
                 }
+                if camera.connected {
+                    HStack(spacing: 6) {
+                        hudChip("ISO \(iso)")
+                        hudChip("EV \(ev.label)")
+                        hudChip(String(format: "f/%.1f", aperture))
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .padding(10)
+                }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
         }
-        .frame(height: 280)
+        .frame(height: 300)
+    }
+
+    /// 取景框四角的角标线
+    private var viewfinderCorners: some View {
+        GeometryReader { g in
+            let w: CGFloat = 26, l: CGFloat = 3, m: CGFloat = 10
+            let c = Color.white.opacity(0.65)
+            Group {
+                Path { p in p.move(to: CGPoint(x: m, y: m + w)); p.addLine(to: CGPoint(x: m, y: m)); p.addLine(to: CGPoint(x: m + w, y: m)) }
+                Path { p in p.move(to: CGPoint(x: g.size.width - m - w, y: m)); p.addLine(to: CGPoint(x: g.size.width - m, y: m)); p.addLine(to: CGPoint(x: g.size.width - m, y: m + w)) }
+                Path { p in p.move(to: CGPoint(x: m, y: g.size.height - m - w)); p.addLine(to: CGPoint(x: m, y: g.size.height - m)); p.addLine(to: CGPoint(x: m + w, y: g.size.height - m)) }
+                Path { p in p.move(to: CGPoint(x: g.size.width - m - w, y: g.size.height - m)); p.addLine(to: CGPoint(x: g.size.width - m, y: g.size.height - m)); p.addLine(to: CGPoint(x: g.size.width - m, y: g.size.height - m - w)) }
+            }
+            .stroke(c, style: StrokeStyle(lineWidth: l, lineCap: .round, lineJoin: .round))
+        }
+    }
+
+    private func hudChip(_ text: String) -> some View {
+        Text(text)
+            .font(.caption2.monospaced())
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(.black.opacity(0.55), in: Capsule())
+            .foregroundColor(.white)
     }
 
     /// 把点击位置按比例映射到相机触摸屏坐标系（此处按 640×360 估算，实机若偏移可调）
@@ -150,7 +203,7 @@ struct RemoteView: View {
         Task { await camera.touchFocus(x: x, y: y) }
     }
 
-    // MARK: - 快门 / 录像
+    // MARK: - 快门 / 录像（白色快门键，像真相机）
 
     private var shutterControls: some View {
         HStack(spacing: 44) {
@@ -172,9 +225,8 @@ struct RemoteView: View {
                 Task { await camera.takePhoto() }
             } label: {
                 ZStack {
-                    Circle().stroke(.orange, lineWidth: 4).frame(width: 92, height: 92)
-                    Circle().fill(.orange).frame(width: 74, height: 74)
-                    Image(systemName: "camera").font(.title2).foregroundColor(.white)
+                    Circle().stroke(.white, lineWidth: 4).frame(width: 92, height: 92)
+                    Circle().fill(.white).frame(width: 74, height: 74)
                 }
             }
             .disabled(!camera.connected || camera.busy)
@@ -185,18 +237,20 @@ struct RemoteView: View {
                 Task { await camera.refreshState() }
             } label: {
                 Image(systemName: "arrow.clockwise")
+                    .foregroundColor(.white)
                     .frame(width: 56, height: 56)
+                    .background(Color.white.opacity(0.12), in: Circle())
             }
             .disabled(!camera.connected)
         }
     }
 
-    // MARK: - 参数
+    // MARK: - 参数（深色胶囊）
 
     private var parameterControls: some View {
         VStack(spacing: 10) {
-            HStack {
-                Menu("ISO \(iso)") {
+            HStack(spacing: 10) {
+                paramMenu("ISO \(iso)") {
                     ForEach(isoOptions, id: \.self) { v in
                         Button(v) {
                             iso = v
@@ -204,8 +258,7 @@ struct RemoteView: View {
                         }
                     }
                 }
-                Spacer()
-                Menu("EV \(ev.label)") {
+                paramMenu("EV \(ev.label)") {
                     ForEach(EVOption.all) { opt in
                         Button(opt.label) {
                             ev = opt
@@ -213,8 +266,8 @@ struct RemoteView: View {
                         }
                     }
                 }
+                Spacer()
             }
-            .buttonStyle(.bordered)
 
             HStack {
                 Text("光圈 f/\(String(format: "%.1f", aperture))")
@@ -231,18 +284,28 @@ struct RemoteView: View {
         }
     }
 
-    // MARK: - 控制台
+    private func paramMenu<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        Menu(title) { content() }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(Color.white.opacity(0.1), in: Capsule())
+    }
 
-    private var console: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("通信日志").font(.caption.bold()).foregroundStyle(.secondary)
-            ForEach(Array(camera.log.prefix(20).enumerated()), id: \.offset) { _, line in
-                Text(line)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+    // MARK: - 控制台（默认收起）
+
+    private var consoleSection: some View {
+        DisclosureGroup("通信日志", isExpanded: $showConsole) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(camera.log.prefix(20).enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
+            .padding(.top, 4)
         }
+        .font(.caption.bold())
+        .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
