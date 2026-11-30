@@ -28,6 +28,9 @@ struct ContentView: View {
             GradeView()
                 .tabItem { Label("调色", systemImage: "camera.filters") }
                 .tag(2)
+            SettingsView()
+                .tabItem { Label("我的", systemImage: "person.crop.circle") }
+                .tag(3)
         }
         .tint(.orange)
         .preferredColorScheme(.light)
