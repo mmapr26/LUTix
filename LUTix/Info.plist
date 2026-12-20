@@ -23,9 +23,9 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>将调色后的照片保存到相册</string>
+	<string>将下载和调色后的照片、视频保存到你指定的相册</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>从相册选择照片进行 LUT 调色</string>
+	<string>选择保存相册，并从相册选照片进行 LUT 调色</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接 LUMIX 相机的 WiFi 热点，进行遥控拍摄、实时取景和照片传输</string>
 	<key>NSAppTransportSecurity</key>
