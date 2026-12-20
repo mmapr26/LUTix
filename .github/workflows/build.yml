@@ -1,3 +1,10 @@
+# LUTix 云端构建 + 自动发布
+# push main → macos-15 上 xcodebuild 免签名编译 → artifact 备份
+#            → 发布 LUTix-v13.ipa + version.json 到 mmapr26.github.io/lutix/
+#              （App「我的」页检查更新读 version.json，下载后走 AltStore 导入覆盖安装）
+# 需要仓库 Secret：GH_PAGES_TOKEN（对 mmapr26.github.io 仓库有写权限的 PAT）。
+# 发布步失败不掩盖编译结果（continue-on-error），artifact 里始终有包；
+# 编译失败时把日志尾部发布到 lutix/build-failure.log 便于远程排查。
 name: Build LUTix (unsigned ipa)
 
 on:
@@ -17,15 +24,19 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks | grep -i iphoneos
 
-      - name: 诊断工程文件
+      - name: 读取版本号
+        id: ver
         run: |
-          git log -1 --format=%H
-          ls -laR LUTix.xcodeproj/ || true
-          echo "--- workspace 内容 ---"
-          cat LUTix.xcodeproj/project.xcworkspace/contents.xcworkspacedata || echo "MISSING!"
+          VER=$(grep -m1 'MARKETING_VERSION' LUTix.xcodeproj/project.pbxproj | sed -E 's/.*= ([0-9.]+);/\1/')
+          BUILD=$(grep -m1 'CURRENT_PROJECT_VERSION' LUTix.xcodeproj/project.pbxproj | sed -E 's/.*= ([0-9]+);/\1/')
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+          echo "LUTix v$VER (build $BUILD)"
 
       - name: 编译（免签名，产出真机 arm64 包）
+        id: compile
         run: |
+          set -o pipefail
           xcodebuild \
             -project LUTix.xcodeproj \
             -target LUTix \
@@ -35,7 +46,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_ENTITLEMENTS=""
+            CODE_SIGN_ENTITLEMENTS="" 2>&1 | tee build.log
 
       - name: 打包成未签名 ipa
         run: |
@@ -43,10 +54,79 @@ jobs:
           cp -R "build/Release-iphoneos/LUTix.app" Payload/
           zip -r -q LUTix-unsigned.ipa Payload
           ls -lh LUTix-unsigned.ipa
+          shasum -a 256 LUTix-unsigned.ipa
 
-      - name: 上传构建产物
+      - name: 上传构建产物（备份，30 天）
         uses: actions/upload-artifact@v4
         with:
           name: LUTix-unsigned-ipa
           path: LUTix-unsigned.ipa
           retention-days: 30
+
+      - name: 发布到 github.io（lutix/LUTix-v13.ipa + version.json）
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GH_PAGES_TOKEN: ${{ secrets.GH_PAGES_TOKEN }}
+        run: |
+          set -e
+          if [ -z "$GH_PAGES_TOKEN" ]; then
+            echo "::error::仓库里没有配 GH_PAGES_TOKEN Secret，发布不了（编译产物在 artifact 里）。请在仓库 Settings → Secrets 里加一个。"
+            exit 1
+          fi
+          VER="${{ steps.ver.outputs.version }}"
+          python3 - "$VER" <<'PYEOF'
+          import json, sys
+          ver = sys.argv[1]
+          data = {
+              "version": ver,
+              "notes": "v13：实时上传（拍完自动传到指定相册）、保存到指定相册、传图更快、支持 RAW 与视频下载、断线自动重连。下载后在 AltStore 点「+」导入覆盖安装。",
+              "ipa_url": "https://mmapr26.github.io/lutix/LUTix-v13.ipa",
+          }
+          open("version.json", "w").write(json.dumps(data, ensure_ascii=False))
+          print(open("version.json").read())
+          PYEOF
+          rm -rf pages
+          git clone --depth 1 "https://x-access-token:${GH_PAGES_TOKEN}@github.com/mmapr26/mmapr26.github.io.git" pages
+          mkdir -p pages/lutix
+          cp LUTix-unsigned.ipa pages/lutix/LUTix-v13.ipa
+          cp version.json pages/lutix/version.json
+          rm -f pages/lutix/build-failure.log
+          cd pages
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add lutix
+          if git diff --cached --quiet; then
+            echo "lutix 无变化，跳过提交"
+          else
+            git commit -m "[auto] LUTix v${VER} (build ${{ steps.ver.outputs.build }})"
+            git push
+            echo "已发布：https://mmapr26.github.io/lutix/LUTix-v13.ipa"
+            echo "版本文件：https://mmapr26.github.io/lutix/version.json"
+          fi
+
+      - name: 编译失败时发布日志尾部（便于远程排查）
+        if: failure() && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GH_PAGES_TOKEN: ${{ secrets.GH_PAGES_TOKEN }}
+        run: |
+          set -e
+          if [ -z "$GH_PAGES_TOKEN" ]; then
+            echo "::error::没有 GH_PAGES_TOKEN，失败日志也发布不了"
+            exit 1
+          fi
+          {
+            echo "LUTix build failed: $(date -u +%FT%TZ) commit ${{ github.sha }}"
+            tail -n 300 build.log 2>/dev/null || echo "(no build.log)"
+          } > build-failure.log
+          rm -rf pages
+          git clone --depth 1 "https://x-access-token:${GH_PAGES_TOKEN}@github.com/mmapr26/mmapr26.github.io.git" pages
+          mkdir -p pages/lutix
+          cp build-failure.log pages/lutix/build-failure.log
+          cd pages
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add lutix/build-failure.log
+          git commit -m "[auto] LUTix build failure log" || exit 0
+          git push
