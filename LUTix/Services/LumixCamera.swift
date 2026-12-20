@@ -128,6 +128,14 @@ final class LumixCamera: ObservableObject {
     @Published var wifiReady = false
     /// 握手已发出、正在等用户在相机屏幕上按「是」
     @Published var approvalWaiting = false
+    /// v13：断线自动重连进行中（UI 显示状态；手动断开后不会自动重连）
+    @Published var reconnecting = false
+    @Published var reconnectAttempt = 0
+    /// 重连成功回调（实时上传据此立刻补传）
+    var onReconnected: (() -> Void)?
+    /// 用户想要保持连接（点过连接且没手动断开）；热点回来时据此自动重连
+    private var wantsConnection = false
+    private var reconnectTask: Task<Void, Never>?
     private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
     /// 在途 HTTP 事务强引用：NWConnection 必须有人一直拿着，否则请求发不出去（见文件头注释）
     private var activeTransaction: WiFiHTTPTransaction?
@@ -143,6 +151,13 @@ final class LumixCamera: ObservableObject {
                 guard let self = self, self.wifiReady != ok else { return }
                 self.wifiReady = ok
                 self.appendLog(ok ? "📶 WiFi 接口就绪" : "📴 WiFi 接口消失：手机已断开相机热点")
+                if !ok && self.connected {
+                    self.connected = false
+                    self.appendLog("连接已断开，热点回来后将自动重连")
+                }
+                if ok && self.wantsConnection && !self.connected && !self.busy {
+                    self.startReconnect()
+                }
             }
         }
         monitor.start(queue: DispatchQueue(label: "lutix.path"))
@@ -179,7 +194,49 @@ final class LumixCamera: ObservableObject {
 
     // MARK: - 连接
 
+    /// 手动连接（用户点「连接」）
     func connect() async {
+        wantsConnection = true
+        reconnectTask?.cancel()
+        reconnecting = false
+        _ = await connectInternal(approvalTimeout: 60, requestTimeout: 8)
+    }
+
+    /// 断线自动重连：退避重试（2/4/8/16/30 秒），最多 5 次，不无限刷屏。
+    /// 相机屏确认等待走 approvalWaiting，UI 上看得见；手动断开会取消这里。
+    private func startReconnect() {
+        guard wantsConnection, !connected, reconnectTask == nil else { return }
+        reconnecting = true
+        reconnectTask = Task { [weak self] in
+            let delays: [UInt64] = [2, 4, 8, 16, 30]
+            for (index, delay) in delays.enumerated() {
+                guard let self = self, !Task.isCancelled, self.wantsConnection, !self.connected else { break }
+                self.reconnectAttempt = index + 1
+                self.appendLog("🔄 自动重连第 \(index + 1)/\(delays.count) 次（等相机热点/确认）…")
+                if await self.connectInternal(approvalTimeout: 25, requestTimeout: 3) {
+                    self.appendLog("✅ 自动重连成功")
+                    self.onReconnected?()
+                    break
+                }
+                if index < delays.count - 1 {
+                    try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+                }
+            }
+            if let self = self {
+                if !self.connected && self.wantsConnection {
+                    self.appendLog("自动重连 5 次未成功，已停下；确认相机显示「等待连接」后手动点「连接」")
+                }
+                self.reconnecting = false
+                self.reconnectAttempt = 0
+                self.reconnectTask = nil
+            }
+        }
+    }
+
+    /// 握手本体：轮询 req_acc 等相机屏确认。连续无响应 3 次判相机不在场、提前放弃
+    /// （自动重连时手机可能连的是家里 WiFi，不能每轮都干等满窗口）。
+    @discardableResult
+    private func connectInternal(approvalTimeout: Double, requestTimeout: Double) async -> Bool {
         busy = true
         defer { busy = false; approvalWaiting = false }
         // 先做体检：WiFi 接口不可用就别浪费时间敲相机了
@@ -190,20 +247,24 @@ final class LumixCamera: ObservableObject {
         }
         guard wifiReady else {
             appendLog("✗ 10 秒内没等到相机热点，连接取消。请先连 WiFi 再点连接相机")
-            return
+            return false
         }
         // 握手轮询：相机收到 req_acc 后先回 ok_under_research（屏上弹确认），
-        // 用户在相机上按「是」后才回 ok,⋯。单次请求应很快返回，靠 1 秒轮询等批准，窗口给足 60 秒。
+        // 用户在相机上按「是」后才回 ok,⋯。单次请求应很快返回，靠 1 秒轮询等批准。
         // 成功体为纯文本 ok,<相机名>,remote,encrypted；XML 的 <result>ok</result> 是其他命令的格式。
-        let deadline = Date().addingTimeInterval(60)
+        let deadline = Date().addingTimeInterval(approvalTimeout)
         var granted = false
         var firstPoll = true
+        var consecutiveErrors = 0
         while Date() < deadline {
-            let r = await request("mode=accctrl&type=req_acc&value=\(clientUUID)&value2=LUTix", timeout: 8, quiet: !firstPoll)
+            if Task.isCancelled { return false }
+            let r = await request("mode=accctrl&type=req_acc&value=\(clientUUID)&value2=LUTix",
+                                  timeout: requestTimeout, quiet: !firstPoll)
             firstPoll = false
             let body = r.trimmingCharacters(in: .whitespacesAndNewlines)
             if body.hasPrefix("ok,") || body == "ok" { granted = true; break }
             if body.hasPrefix("ok_under_research") {
+                consecutiveErrors = 0
                 if !approvalWaiting {
                     approvalWaiting = true
                     appendLog("⏳ 相机正在等确认：请在相机屏幕上按「是」")
@@ -213,31 +274,50 @@ final class LumixCamera: ObservableObject {
             }
             if r.contains("Forbidden") {
                 appendLog("连接被相机拒绝（403）：请在相机屏幕上确认允许本设备连接")
-                return
+                return false
             }
             if body.contains("err_user_refused") {
                 appendLog("相机拒绝了连接：请在相机上重新发起连接并按「是」")
-                return
+                return false
             }
-            // 超时/无响应：等 1 秒再试（相机可能刚切到等待界面）
+            // 超时/无响应：相机可能刚切到等待界面，等 1 秒再试；
+            // 但连续 3 次无响应多半是相机不在这个 WiFi 上，提前放弃本轮
+            consecutiveErrors += 1
+            if consecutiveErrors >= 3 {
+                appendLog("相机无响应（热点对吗？相机显示「等待连接」吗？）")
+                return false
+            }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
         approvalWaiting = false
         guard granted else {
             // 放弃时通知相机取消等待，别让它一直挂着确认框
             _ = await request("mode=accctrl&type=req_acc_can&value=\(clientUUID)", timeout: 5, quiet: true)
-            appendLog("连接超时（60 秒内相机未确认）：请确认相机显示「等待连接」，再点一次连接相机")
-            return
+            appendLog("连接超时（相机未确认）：请确认相机显示「等待连接」，再点一次连接相机")
+            return false
         }
         connected = true
         _ = await request("mode=setsetting&type=device_name&value=LUTix")
         await refreshState()
         appendLog("✅ 握手成功，遥控就绪")
+        return true
     }
 
     func disconnect() async {
+        wantsConnection = false
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnecting = false
+        reconnectAttempt = 0
         _ = await request("mode=camcmd&value=playmode")
         connected = false
+    }
+
+    /// 实时上传切到播放模式读完卡后，把相机切回拍摄模式并重启取景流（尽量少打断遥控）
+    func restoreRemoteMode() async {
+        guard connected, !isRecording else { return }
+        _ = await request("mode=camcmd&value=recmode", quiet: true)
+        await startLiveView()
     }
 
     func refreshState() async {
@@ -247,13 +327,16 @@ final class LumixCamera: ObservableObject {
     // MARK: - 拍摄
 
     func takePhoto() async {
+        // 与实时上传/手动下载互斥：传图切播放模式时拍照排队，避免模式打架
+        await CameraGate.shared.acquire(.shoot)
         busy = true
-        defer { busy = false }
         _ = await request("mode=camcmd&value=recmode")
         let r = await request("mode=camcmd&value=snapshot")
         if r.contains("err_busy") { appendLog("相机忙，稍后再试") }
         try? await Task.sleep(nanoseconds: 2_000_000_000)
         _ = await request("mode=camcmd&value=playmode")
+        busy = false
+        await CameraGate.shared.release(.shoot)
     }
 
     func toggleVideo() async {
@@ -262,11 +345,22 @@ final class LumixCamera: ObservableObject {
         if isRecording {
             _ = await request("mode=camcmd&value=video_recstop")
             isRecording = false
+            await CameraGate.shared.setRecording(false)
+            await CameraGate.shared.release(.recording)
             _ = await request("mode=camcmd&value=playmode")
         } else {
+            // 录像整段持门：期间实时上传/浏览不切模式打断录像
+            guard await CameraGate.shared.tryAcquire(.recording) else {
+                appendLog("相机正忙（传图/浏览中），稍后再录像")
+                return
+            }
             _ = await request("mode=camcmd&value=recmode")
             let r = await request("mode=camcmd&value=video_recstart")
             isRecording = !r.contains("err")
+            await CameraGate.shared.setRecording(isRecording)
+            if !isRecording {
+                await CameraGate.shared.release(.recording)
+            }
         }
     }
 
