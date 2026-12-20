@@ -1,7 +1,8 @@
 import SwiftUI
 
 struct RemoteView: View {
-    @StateObject private var camera = LumixCamera()
+    @EnvironmentObject private var camera: LumixCamera
+    @EnvironmentObject private var liveTransfer: LiveTransferService
     @StateObject private var live = LiveViewClient()
 
     @State private var iso = "auto"
@@ -16,6 +17,7 @@ struct RemoteView: View {
         ScrollView {
             VStack(spacing: 14) {
                 cameraCard
+                liveTransferCard
                 liveViewArea
                 shutterControls
                 parameterControls
@@ -56,16 +58,16 @@ struct RemoteView: View {
                         Circle()
                             .fill(camera.connected ? Color.green : Color.gray)
                             .frame(width: 8, height: 8)
-                        Text(camera.connected ? "已连接 · WiFi 遥控" : "未连接")
+                        Text(camera.connected ? "已连接 · WiFi 遥控" : (camera.reconnecting ? "断线自动重连中（第 \(camera.reconnectAttempt)/5 次）…" : "未连接"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
-                Button(camera.busy ? "连接中…" : (camera.connected ? "断开" : "连接")) {
+                Button(camera.reconnecting ? "取消重连" : (camera.busy ? "连接中…" : (camera.connected ? "断开" : "连接"))) {
                     Task { await toggleConnection() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(camera.busy)
+                .disabled(camera.busy && !camera.reconnecting)
             }
             // WiFi 体检条：手机是否连着相机热点，一眼可见
             HStack(spacing: 8) {
@@ -112,7 +114,8 @@ struct RemoteView: View {
     }
 
     private func toggleConnection() async {
-        if camera.connected {
+        if camera.connected || camera.reconnecting {
+            // 手动断开/取消重连后不再自动重连
             await camera.stopLiveView()
             live.stop()
             await camera.disconnect()
@@ -121,6 +124,36 @@ struct RemoteView: View {
             if camera.connected {
                 live.start(port: LumixCamera.liveViewPort)
                 await camera.startLiveView()
+            }
+        }
+    }
+
+    // MARK: - 实时上传（v13）
+
+    private var liveTransferCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: Binding(
+                get: { liveTransfer.enabled },
+                set: { liveTransfer.setEnabled($0) }
+            )) {
+                Label("实时上传", systemImage: "arrow.up.circle.fill")
+                    .font(.subheadline.bold())
+            }
+            Text(liveTransfer.statusText)
+                .font(.footnote)
+                .foregroundStyle(liveTransfer.enabled ? .primary : .secondary)
+            Text("开启后新拍的 JPG 自动传到指定相册（同名 RAW 一并传，视频不自动传）。传图时相机短暂切到播放模式，取景画面可能停几秒；App 切后台暂停，回前台自动补传。")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(12)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
+        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+        .onChange(of: camera.connected) { connected in
+            // 自动重连成功后恢复实时取景
+            if connected {
+                live.start(port: LumixCamera.liveViewPort)
+                Task { await camera.startLiveView() }
             }
         }
     }
