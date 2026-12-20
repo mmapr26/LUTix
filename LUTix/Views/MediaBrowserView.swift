@@ -13,6 +13,10 @@ struct WiFiThumbImage: View {
         Group {
             if let image {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
+            } else if item.thumbURL == nil {
+                Image(systemName: item.isVideo ? "video.fill" : "photo.fill")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
             } else {
                 ProgressView()
             }
@@ -25,7 +29,9 @@ struct WiFiThumbImage: View {
 }
 
 struct MediaBrowserView: View {
-    @StateObject private var browser = MediaBrowser()
+    @EnvironmentObject private var browser: MediaBrowser
+    @EnvironmentObject private var liveTransfer: LiveTransferService
+    @EnvironmentObject private var photoSaver: PhotoSaver
     @State private var selectedItem: MediaItem?
     @State private var isSelecting = false
     @State private var selectedIDs: Set<String> = []
@@ -52,6 +58,45 @@ struct MediaBrowserView: View {
                 if browser.isLoading { ProgressView() }
             }
             .padding()
+
+            // 实时上传开关与状态（与遥控页同一个开关）
+            HStack(spacing: 8) {
+                Toggle(isOn: Binding(
+                    get: { liveTransfer.enabled },
+                    set: { liveTransfer.setEnabled($0) }
+                )) {
+                    Label("实时上传", systemImage: "arrow.up.circle.fill")
+                        .font(.subheadline.bold())
+                }
+                .fixedSize()
+                Text(liveTransfer.statusText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer()
+            }
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+
+            if browser.isDownloading {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(browser.downloadStatus)
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Button("取消下载") { browser.cancelDownload() }
+                            .font(.footnote)
+                    }
+                    if let progress = browser.downloadProgress {
+                        ProgressView(value: progress)
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.bottom, 8)
+            }
 
             if !browser.status.isEmpty {
                 Text(browser.status)
@@ -96,7 +141,7 @@ struct MediaBrowserView: View {
             if browser.items.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "camera.on.rectangle").font(.largeTitle).foregroundStyle(.secondary)
-                    Text("连接相机 WiFi 后点「读取相机存储」\n即可浏览和下载卡里的 JPG 照片")
+                    Text("连接相机 WiFi 后点「读取相机存储」\n即可浏览和下载卡里的 JPG / RAW / 视频\n下载会存入相册「\(photoSaver.albumName)」")
                         .font(.footnote).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                     Text("提示：浏览会自动把相机切到播放模式")
@@ -153,21 +198,15 @@ struct MediaBrowserView: View {
     }
 
     private func downloadSelected() {
-        let targets = browser.items.filter { selectedIDs.contains($0.id) && !$0.isVideo }
+        let targets = browser.items.filter { selectedIDs.contains($0.id) }
         guard !targets.isEmpty else {
-            batchStatus = selectedIDs.isEmpty ? "请先选照片" : "选中的都是视频，暂不支持批量下载"
+            batchStatus = "请先选照片"
             return
         }
         Task {
             batchDownloading = true
-            var done = 0
-            for item in targets {
-                _ = await browser.download(item)
-                done += 1
-                batchStatus = "正在下载 \(done)/\(targets.count)…"
-            }
+            batchStatus = await browser.downloadBatch(targets)
             batchDownloading = false
-            batchStatus = "已保存 \(done) 张到相册"
         }
     }
 
@@ -191,6 +230,15 @@ struct MediaBrowserView: View {
                 Image(systemName: "play.circle.fill")
                     .font(.title2).foregroundColor(.white)
             }
+            if item.isRAW {
+                Text("RAW")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .foregroundStyle(.white)
+                    .background(.orange, in: RoundedRectangle(cornerRadius: 4))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(4)
+            }
         }
         .aspectRatio(3/2, contentMode: .fit)
         .overlay(alignment: .topLeading) {
@@ -205,7 +253,7 @@ struct MediaBrowserView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            Text(item.title)
+            Text(item.sizeText.isEmpty ? item.title : "\(item.title) · \(item.sizeText)")
                 .font(.system(size: 8, design: .monospaced))
                 .padding(3).foregroundStyle(.white)
                 .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
@@ -226,15 +274,27 @@ struct MediaDetailSheet: View {
             VStack(spacing: 16) {
                 WiFiThumbImage(item: item, browser: browser, contentMode: .fit)
                     .frame(maxHeight: 300)
-                Text(item.title).font(.headline)
+                Text(item.fileName).font(.headline)
+                if item.isRAW {
+                    Text("RAW 原文件\(item.sizeText.isEmpty ? "" : " · \(item.sizeText)")，下载将原样存入指定相册；套 LUT 会尝试解码，解不了请用同名 JPG")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                if item.isVideo {
+                    Text("视频\(item.sizeText.isEmpty ? "" : " · \(item.sizeText)")，流式下载后存入指定相册")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if !item.isVideo {
                 Button {
                     Task {
-                        result = "正在读取原图…"
+                        result = item.isRAW ? "正在读取并解码 RAW…" : "正在读取原图…"
                         if let img = await browser.loadImage(item) {
                             gradeStore.send(img)
                             dismiss()
                         } else {
-                            result = "读取失败：请确认相机还连着热点"
+                            result = item.isRAW
+                                ? "RAW 解码失败（iOS 可能不支持 GX9 的 RW2）：仍可下载原文件存相册，调色请用同名 JPG"
+                                : "读取失败：请确认相机还连着热点"
                         }
                     }
                 } label: {
@@ -242,6 +302,7 @@ struct MediaDetailSheet: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                }
                 Button {
                     Task { result = await browser.download(item) }
                 } label: {
@@ -249,10 +310,15 @@ struct MediaDetailSheet: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(item.isVideo)
-                if item.isVideo {
-                    Text("视频暂不支持保存到相册（格式限制），可在预览中查看")
+                .disabled(browser.isDownloading)
+                if browser.isDownloading {
+                    if let progress = browser.downloadProgress {
+                        ProgressView(value: progress)
+                    }
+                    Text(browser.downloadStatus)
                         .font(.caption).foregroundStyle(.secondary)
+                    Button("取消下载") { browser.cancelDownload() }
+                        .font(.footnote)
                 }
                 if !result.isEmpty {
                     Text(result).font(.footnote).foregroundStyle(.secondary)
