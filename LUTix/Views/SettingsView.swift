@@ -31,6 +31,7 @@ struct SettingsView: View {
                         Button(loadingAlbums ? "正在读取相册…" : "选择已有相册") {
                             Task { await loadAlbums() }
                         }
+                        .glassButton()
                         .disabled(loadingAlbums)
                     } else {
                         ForEach(albums) { album in
@@ -52,6 +53,7 @@ struct SettingsView: View {
                         Button("刷新相册列表") {
                             Task { await loadAlbums() }
                         }
+                        .glassButton()
                         .disabled(loadingAlbums)
                     }
 
@@ -65,6 +67,7 @@ struct SettingsView: View {
                                 await loadAlbums()
                             }
                         }
+                        .glassButton(prominent: true)
                         .disabled(newAlbumName.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
 
@@ -97,6 +100,7 @@ struct SettingsView: View {
                     Button("检查更新") {
                         Task { await checker.check(showUpToDateToast: true) }
                     }
+                    .glassButton()
                     .disabled(checker.state == .checking)
                 }
 
@@ -111,6 +115,7 @@ struct SettingsView: View {
                         Text(notes)
                             .font(.footnote)
                         Button("下载安装包") { checker.openDownload(ipaURL) }
+                        .glassButton(prominent: true)
                     }
                 } else if checker.state == .upToDate {
                     Section { Text("已经是最新版").foregroundColor(.secondary) }
