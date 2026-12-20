@@ -224,7 +224,7 @@ final class MediaBrowser: ObservableObject {
         defer { isLoading = false }
         status = "正在读取相机存储…"
         guard let collected = await collectItems(maxFolders: 50, switchToPlayMode: true, publishIncrementally: true) else {
-            status = "无法访问相机存储：请先在「遥控」页连接相机（需连上相机 WiFi 热点）"
+            status = "无法访问相机存储：请先连接相机（需连上相机 WiFi 热点）"
             return
         }
         items = collected.items
@@ -238,7 +238,7 @@ final class MediaBrowser: ObservableObject {
     }
 
     /// 实时上传轮询用：只扫最新两个文件夹，不动浏览页列表。
-    /// 先不切模式直接试 CDS（若相机在拍摄模式也能读，就不打断取景）；
+    /// 先不切模式直接试 CDS（若相机在拍摄模式也能读，就不打断拍摄）；
     /// 读不到再切播放模式重试。调用方须已持有 CameraGate。
     /// 返回 nil = 这轮没读到（断线/相机忙），下轮再试。
     /// complete=false 表示有文件夹没读全：实时上传记基线时必须等读全，
@@ -581,8 +581,8 @@ final class MediaBrowser: ObservableObject {
         status = downloadStatus
     }
 
-    /// 取原图供调色页（浏览页「套用 LUT」）：JPG 直读，RAW 流式落盘后尝试解码
-    func loadImage(_ item: MediaItem) async -> UIImage? {
+    /// 取原图供浏览页详情预览：JPG 直读，RAW 流式落盘后尝试解码
+    func loadPreviewImage(_ item: MediaItem) async -> UIImage? {
         await CameraGate.shared.acquire(.manualDownload)
         defer { Task { await CameraGate.shared.release(.manualDownload) } }
         switch item.kind {

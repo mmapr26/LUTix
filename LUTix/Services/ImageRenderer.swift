@@ -1,9 +1,8 @@
 import UIKit
 import CoreImage
-import CoreImage.CIFilterBuiltins
 
 enum ImageRenderer {
-    /// 工作色彩空间用 sRGB，LUT 在 gamma 空间套用，与桌面调色软件结果一致
+    /// 工作色彩空间用 sRGB（缩略图扶正、RAW 预览共用）
     static let context = CIContext(options: [
         .workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
         .outputColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!
@@ -24,41 +23,6 @@ enum ImageRenderer {
         }
     }
 
-    /// 套用 LUT 并按强度混合；maxPixel 用于预览降采样（省内存），导出时传大值保全分辨率
-    static func gradedImage(source: UIImage, lut: CubeLUT?, intensity: Double, maxPixel: CGFloat = 2400) -> UIImage? {
-        // 方向在 CI 管线里扶正（Core Image 线程安全）：竖拍照片不扶正的话调完色导出会横过来。
-        // 之前用 UIGraphicsImageRenderer 重绘扶正，那是 UIKit 画图，只能在主线程跑；
-        // 渲染在后台线程跑，滑杆一拖就并发画图闪退，竖拍原图还会画出多倍像素位图。
-        guard let cg = source.cgImage else { return nil }
-        var ci = CIImage(cgImage: cg).oriented(forExifOrientation: exifOrientation(of: source.imageOrientation))
-
-        let scale = min(1, maxPixel / max(ci.extent.width, ci.extent.height))
-        if scale < 1 {
-            let f = CIFilter.lanczosScaleTransform()
-            f.inputImage = ci
-            f.scale = Float(scale)
-            ci = f.outputImage ?? ci
-        }
-        let base = ci
-
-        if let lut = lut {
-            var out = base.applyingFilter("CIColorCube", parameters: [
-                "inputCubeDimension": Float(lut.dimension),
-                "inputCubeData": lut.cubeData
-            ])
-            let k = CGFloat(min(max(intensity, 0), 1))
-            if k < 0.999 {
-                // 强度 = 按 alpha 混合回原图
-                out = out.applyingFilter("CIColorMatrix", parameters: [
-                    "inputAlphaVector": CIVector(x: 0, y: 0, z: 0, w: k)
-                ]).composited(over: base)
-            }
-            ci = out
-        }
-
-        guard let cg = context.createCGImage(ci, from: ci.extent) else { return nil }
-        return UIImage(cgImage: cg)
-    }
 }
 
 extension UIImage {

@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 import CoreImage
 
-/// v13：RAW（松下 .RW2）预览/调色解码尝试。
+/// v13：RAW（松下 .RW2）预览解码尝试。
 ///
 /// 先试 UIImage 直接解（系统支持的 RAW 类型能出图），再试 CIRAWFilter。
 /// GX9 的 RW2 能不能被 iOS 解码要真机验证；解不了返回 nil，

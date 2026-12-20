@@ -109,15 +109,6 @@ final class PhotoSaver: ObservableObject {
         await save(resourceType: .video, data: nil, fileURL: fileURL, filename: filename)
     }
 
-    /// 调色导出：UIImage 编码为 JPEG Data 后走统一入口
-    func saveGradedImage(_ image: UIImage) async -> SaveResult {
-        guard let data = image.jpegData(compressionQuality: 0.95) else {
-            return SaveResult(message: "保存失败：图片编码失败", savedToAlbum: false)
-        }
-        let stamp = Self.fileStamp()
-        return await savePhotoData(data, filename: "LUTix-\(stamp).jpg")
-    }
-
     private func save(resourceType: PHAssetResourceType, data: Data?, fileURL: URL?, filename: String) async -> SaveResult {
         let status = await requestReadWrite()
         refreshAuthText()

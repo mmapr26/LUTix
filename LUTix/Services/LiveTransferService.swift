@@ -9,8 +9,8 @@ import UIKit
 /// - 已知/已传 ID 持久化（UserDefaults，上限 2000 条截断），App 重启、断线重连、
 ///   回前台后只补传没传过的，不重复。
 /// - 每约 5 秒轮询最新两个文件夹；先不切模式试读 CDS，读不到才切播放模式，
-///   传完把相机切回拍摄模式并重启取景流，尽量少打断遥控（真机效果待验证）。
-/// - 与手动浏览/下载/拍照/录像过 CameraGate 互斥：门忙或录像中就跳过这一轮。
+///   传完把相机切回拍摄模式，用户用相机本身继续拍（真机效果待验证）。
+/// - 与手动浏览/下载过 CameraGate 互斥：门忙就跳过这一轮。
 /// - 只自动传 JPG；同名 RAW 配对（P1000123.RW2 + .JPG）一并传。视频不自动传（太大），
 ///   仍可在浏览页手动下载。
 /// - App 进后台暂停轮询（iOS 后台限制），回前台立刻补传。
@@ -120,14 +120,9 @@ final class LiveTransferService: ObservableObject {
             statusText = "实时上传已开启，等待连接相机热点…"
             return
         }
-        if camera.isRecording {
-            statusText = "录像中，实时上传暂停（录完自动继续）"
-            return
-        }
-        // 门忙（手动浏览/下载/拍照/录像）就跳过这轮，不排队抢相机
+        // 门忙（手动浏览/下载）就跳过这轮，不排队抢相机
         guard await CameraGate.shared.tryAcquire(.liveTransfer) else { return }
         defer { Task { await CameraGate.shared.release(.liveTransfer) } }
-        if await CameraGate.shared.isRecording { return }
 
         guard let scan = await browser.scanLatest() else {
             statusText = "实时上传已开启，暂时读不到相机存储（相机显示「等待连接」吗？），稍后自动重试"
@@ -145,7 +140,7 @@ final class LiveTransferService: ObservableObject {
             baselinePending = false
             UserDefaults.standard.set(true, forKey: Keys.baselineEstablished)
             statusText = "实时上传已开启，已记录现有 \(scanned.count) 个文件，之后新拍的自动传到相册「\(PhotoSaver.shared.albumName)」"
-            await camera.restoreRemoteMode()
+            await camera.restoreShootingMode()
             return
         }
 
@@ -160,7 +155,7 @@ final class LiveTransferService: ObservableObject {
             statusText = transferredCount > 0
                 ? "实时上传已开启，已自动传 \(transferredCount) 个文件，等待新照片…"
                 : "实时上传已开启，等待新照片…"
-            await camera.restoreRemoteMode()
+            await camera.restoreShootingMode()
             return
         }
 
@@ -183,7 +178,7 @@ final class LiveTransferService: ObservableObject {
         if doneThisRound > 0 {
             statusText = "实时上传已开启，已自动传 \(transferredCount) 个文件到相册「\(PhotoSaver.shared.albumName)」"
         }
-        await camera.restoreRemoteMode()
+        await camera.restoreShootingMode()
     }
 
     private func remember(_ id: String) {

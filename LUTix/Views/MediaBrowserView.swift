@@ -1,5 +1,4 @@
 import SwiftUI
-import PhotosUI
 
 /// 经 WiFi 直连取图的缩略图：AsyncImage 走系统 URLSession，在「无互联网」热点上会被路由劫持拿不到图，
 /// v6 起缩略图也走 WiFiHTTP。v10 起经 browser.loadThumbnail 取图：按原图 EXIF 方向扶正，竖拍不再横着。
@@ -29,6 +28,7 @@ struct WiFiThumbImage: View {
 }
 
 struct MediaBrowserView: View {
+    @EnvironmentObject private var camera: LumixCamera
     @EnvironmentObject private var browser: MediaBrowser
     @EnvironmentObject private var liveTransfer: LiveTransferService
     @EnvironmentObject private var photoSaver: PhotoSaver
@@ -46,6 +46,7 @@ struct MediaBrowserView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            connectionCard
             HStack {
                 Button {
                     Task { await browser.browse() }
@@ -59,7 +60,7 @@ struct MediaBrowserView: View {
             }
             .padding()
 
-            // 实时上传开关与状态（与遥控页同一个开关）
+            // 实时上传开关与状态（与「我的」页同一个开关）
             HStack(spacing: 8) {
                 Toggle(isOn: Binding(
                     get: { liveTransfer.enabled },
@@ -266,21 +267,72 @@ struct MediaBrowserView: View {
     }
 }
 
+/// 相机连接入口：连接/断开、状态、相机屏确认提示
+private extension MediaBrowserView {
+    var connectionCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(camera.connected ? Color.green : Color.gray)
+                    .frame(width: 9, height: 9)
+                Text(camera.connected ? "已连接相机"
+                     : (camera.reconnecting ? "断线自动重连中（第 \(camera.reconnectAttempt)/5 次）…" : "未连接相机"))
+                    .font(.subheadline.bold())
+                Spacer()
+                Button(camera.reconnecting ? "取消重连"
+                       : (camera.busy ? "连接中…" : (camera.connected ? "断开" : "连接相机"))) {
+                    Task {
+                        if camera.connected || camera.reconnecting {
+                            await camera.disconnect()
+                        } else {
+                            await camera.connect()
+                        }
+                    }
+                }
+                .glassButton(prominent: !camera.connected)
+                .disabled(camera.busy && !camera.reconnecting)
+            }
+            HStack(spacing: 6) {
+                Image(systemName: camera.wifiReady ? "wifi" : "wifi.slash")
+                    .foregroundStyle(camera.wifiReady ? .green : .red)
+                Text(camera.wifiReady ? "手机已连相机热点"
+                     : "手机未连接相机热点：设置 → WLAN → 选 GX9-XXXXXX")
+                    .font(.caption)
+                    .foregroundStyle(camera.wifiReady ? .green : .red)
+            }
+            if camera.approvalWaiting {
+                Text("⏳ 请在相机屏幕上按「是」确认连接")
+                    .font(.caption.bold())
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(.horizontal)
+        .padding(.top, 12)
+    }
+}
+
 struct MediaDetailSheet: View {
     let item: MediaItem
     @ObservedObject var browser: MediaBrowser
-    @EnvironmentObject private var gradeStore: GradeStore
+    @State private var previewImage: UIImage?
     @Environment(\.dismiss) private var dismiss
     @State private var result = ""
 
     var body: some View {
         NavigationView {
             VStack(spacing: 16) {
-                WiFiThumbImage(item: item, browser: browser, contentMode: .fit)
-                    .frame(maxHeight: 300)
+                if let previewImage {
+                    Image(uiImage: previewImage)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxHeight: 300)
+                } else {
+                    WiFiThumbImage(item: item, browser: browser, contentMode: .fit)
+                        .frame(maxHeight: 300)
+                }
                 Text(item.fileName).font(.headline)
                 if item.isRAW {
-                    Text("RAW 原文件\(item.sizeText.isEmpty ? "" : " · \(item.sizeText)")，下载将原样存入指定相册；套 LUT 会尝试解码，解不了请用同名 JPG")
+                    Text("RAW 原文件\(item.sizeText.isEmpty ? "" : " · \(item.sizeText)")，下载将原样存入指定相册；预览会尝试解码，解不了请看同名 JPG")
                         .font(.caption).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
@@ -288,24 +340,24 @@ struct MediaDetailSheet: View {
                     Text("视频\(item.sizeText.isEmpty ? "" : " · \(item.sizeText)")，流式下载后存入指定相册")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if !item.isVideo {
+                if !item.isVideo && previewImage == nil {
                 Button {
                     Task {
                         result = item.isRAW ? "正在读取并解码 RAW…" : "正在读取原图…"
-                        if let img = await browser.loadImage(item) {
-                            gradeStore.send(img)
-                            dismiss()
+                        if let img = await browser.loadPreviewImage(item) {
+                            previewImage = img
+                            result = ""
                         } else {
                             result = item.isRAW
-                                ? "RAW 解码失败（iOS 可能不支持 GX9 的 RW2）：仍可下载原文件存相册，调色请用同名 JPG"
+                                ? "RAW 解码失败（iOS 可能不支持 GX9 的 RW2）：仍可下载原文件存相册"
                                 : "读取失败：请确认相机还连着热点"
                         }
                     }
                 } label: {
-                    Label("套用 LUT 调色", systemImage: "camera.filters")
+                    Label("预览原图", systemImage: "photo")
                         .frame(maxWidth: .infinity)
                 }
-                .glassButton(prominent: true)
+                .glassButton()
                 }
                 Button {
                     Task { result = await browser.download(item) }

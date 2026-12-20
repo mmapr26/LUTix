@@ -20,7 +20,7 @@ struct SettingsView: View {
                         Text("「\(photoSaver.albumName)」")
                             .foregroundColor(.secondary)
                     }
-                    Text("下载、实时上传、套 LUT 导出、视频和 RAW 都存入这个相册。")
+                    Text("下载、实时上传的照片、视频和 RAW 都存入这个相册。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                     Text(photoSaver.authStatusText)
@@ -105,7 +105,7 @@ struct SettingsView: View {
                 }
 
                 Section("更新方式（AltStore）") {
-                    Text("有新版时点「下载安装包」，Safari 下好 IPA 后打开 AltStore，点左上角「+」导入这个 IPA 覆盖安装（数据和 LUT 库都在）。安装和续期时手机要和开着 AltServer 的 Mac 连同一个 Wi-Fi；免费签名 7 天到期，在同一 Wi-Fi 下 AltStore 会自动续。")
+                    Text("有新版时点「下载安装包」，Safari 下好 IPA 后打开 AltStore，点左上角「+」导入这个 IPA 覆盖安装（数据都在）。安装和续期时手机要和开着 AltServer 的 Mac 连同一个 Wi-Fi；免费签名 7 天到期，在同一 Wi-Fi 下 AltStore 会自动续。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }

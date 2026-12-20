@@ -110,18 +110,16 @@ final class WiFiHTTPTransaction {
     }
 }
 
-/// LUMIX WiFi 遥控客户端（cam.cgi 协议，社区逆向，GX9 实测可用）
+/// LUMIX WiFi 连接客户端（cam.cgi 协议，社区逆向，GX9 实测可用）
 /// 协议参考：github.com/cleverfox/lumixproto、hadim/lumitrol，
 /// 握手轮询语义按 lumix-remote（sapoepsilon/lumix-remote）实测：相机收到 req_acc 后
 /// 先回 ok_under_research（屏上弹确认），用户在相机上按「是」后才回 ok,⋯，须 1 秒轮询等批准。
 @MainActor
 final class LumixCamera: ObservableObject {
     static let host = "192.168.54.1"
-    static let liveViewPort: UInt16 = 49152
 
     @Published var connected = false
     @Published var busy = false
-    @Published var isRecording = false
     @Published var stateText = ""
     @Published var log: [String] = []
     /// WiFi 接口是否可用（手机连着相机热点时为 true）
@@ -299,7 +297,7 @@ final class LumixCamera: ObservableObject {
         connected = true
         _ = await request("mode=setsetting&type=device_name&value=LUTix")
         await refreshState()
-        appendLog("✅ 握手成功，遥控就绪")
+        appendLog("✅ 握手成功，连接就绪")
         return true
     }
 
@@ -313,98 +311,15 @@ final class LumixCamera: ObservableObject {
         connected = false
     }
 
-    /// 实时上传切到播放模式读完卡后，把相机切回拍摄模式并重启取景流（尽量少打断遥控）
-    func restoreRemoteMode() async {
-        guard connected, !isRecording else { return }
+    /// 实时上传切到播放模式读完卡后，把相机切回拍摄模式（用户用相机本身继续拍）
+    func restoreShootingMode() async {
+        guard connected else { return }
         _ = await request("mode=camcmd&value=recmode", quiet: true)
-        await startLiveView()
     }
 
     func refreshState() async {
         stateText = await request("mode=getstate")
     }
 
-    // MARK: - 拍摄
-
-    func takePhoto() async {
-        // 与实时上传/手动下载互斥：传图切播放模式时拍照排队，避免模式打架
-        await CameraGate.shared.acquire(.shoot)
-        busy = true
-        _ = await request("mode=camcmd&value=recmode")
-        let r = await request("mode=camcmd&value=snapshot")
-        if r.contains("err_busy") { appendLog("相机忙，稍后再试") }
-        try? await Task.sleep(nanoseconds: 2_000_000_000)
-        _ = await request("mode=camcmd&value=playmode")
-        busy = false
-        await CameraGate.shared.release(.shoot)
-    }
-
-    func toggleVideo() async {
-        busy = true
-        defer { busy = false }
-        if isRecording {
-            _ = await request("mode=camcmd&value=video_recstop")
-            isRecording = false
-            await CameraGate.shared.setRecording(false)
-            await CameraGate.shared.release(.recording)
-            _ = await request("mode=camcmd&value=playmode")
-        } else {
-            // 录像整段持门：期间实时上传/浏览不切模式打断录像
-            guard await CameraGate.shared.tryAcquire(.recording) else {
-                appendLog("相机正忙（传图/浏览中），稍后再录像")
-                return
-            }
-            _ = await request("mode=camcmd&value=recmode")
-            let r = await request("mode=camcmd&value=video_recstart")
-            isRecording = !r.contains("err")
-            await CameraGate.shared.setRecording(isRecording)
-            if !isRecording {
-                await CameraGate.shared.release(.recording)
-            }
-        }
-    }
-
-    // MARK: - 参数
-
-    func setISO(_ v: String) async {
-        _ = await request("mode=setsetting&type=iso&value=\(v)")
-    }
-
-    func setExposure(_ v: String) async {
-        _ = await request("mode=setsetting&type=exposure&value=\(v)")
-    }
-
-    func setAperture(_ f: Double) async {
-        _ = await request("mode=setsetting&type=focal&value=\(Int((f * 256).rounded()))/256")
-    }
-
-    // MARK: - 实时取景 / 触屏对焦
-
-    func startLiveView() async {
-        _ = await request("mode=startstream&value=\(Self.liveViewPort)")
-    }
-
-    func stopLiveView() async {
-        _ = await request("mode=stopstream")
-    }
-
-    /// 触屏对焦：坐标为相机触摸屏坐标系下的 x/y
-    func touchFocus(x: Int, y: Int) async {
-        _ = await request("mode=camctrl&type=touch_trace&value=start&value2=\(x)/\(y)")
-        _ = await request("mode=camctrl&type=touch_trace&value=stop&value2=\(x)/\(y)")
-    }
 }
 
-// MARK: - EV 选项
-
-struct EVOption: Identifiable, Hashable {
-    let label: String
-    let value: String
-    var id: String { value }
-
-    static let all: [EVOption] = (-12...12).map { i in
-        let value = (i % 3 == 0) ? String(i / 3) : "\(i)/3"
-        let label = i == 0 ? "0" : (i > 0 ? "+" : "") + value
-        return EVOption(label: label, value: value)
-    }
-}
