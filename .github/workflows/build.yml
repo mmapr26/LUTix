@@ -71,8 +71,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp LUTix-unsigned.ipa LUTix-v13.ipa
-          gh release create v1.2 LUTix-v13.ipa --title "LUTix v1.2 (build 3)" --notes "v13：实时上传、指定相册、传图更快、RAW 与视频下载、断线自动重连、透明玻璃按钮。AltStore 点 + 导入覆盖安装。" || gh release upload v1.2 LUTix-v13.ipa --clobber
+          VER="${{ steps.ver.outputs.version }}"
+          BUILD="${{ steps.ver.outputs.build }}"
+          cp LUTix-unsigned.ipa "LUTix-v${VER}.ipa"
+          gh release create "v${VER}" "LUTix-v${VER}.ipa" --title "LUTix v${VER} (build ${BUILD})" --notes "照片上传：实时上传、快速传图、保存到指定相册、RAW 与视频下载、断线自动重连、透明玻璃按钮。AltStore 点 + 导入覆盖安装。" || gh release upload "v${VER}" "LUTix-v${VER}.ipa" --clobber
 
       - name: 发布到 github.io（lutix/LUTix-v13.ipa + version.json）
         if: github.ref == 'refs/heads/main'
