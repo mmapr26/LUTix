@@ -66,7 +66,7 @@ struct RemoteView: View {
                 Button(camera.reconnecting ? "取消重连" : (camera.busy ? "连接中…" : (camera.connected ? "断开" : "连接"))) {
                     Task { await toggleConnection() }
                 }
-                .buttonStyle(.borderedProminent)
+                .glassButton(prominent: true)
                 .disabled(camera.busy && !camera.reconnecting)
             }
             // WiFi 体检条：手机是否连着相机热点，一眼可见
@@ -185,7 +185,7 @@ struct RemoteView: View {
                     Text("● REC")
                         .font(.caption.bold()).foregroundColor(.white)
                         .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Color.red, in: Capsule())
+                        .glassCapsule(tint: .red)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .padding(10)
                 }
@@ -222,7 +222,7 @@ struct RemoteView: View {
         Text(text)
             .font(.caption2.monospaced())
             .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(.black.opacity(0.55), in: Capsule())
+            .glassCapsule(dark: true)
             .foregroundColor(.white)
     }
 
@@ -258,8 +258,9 @@ struct RemoteView: View {
                 Task { await camera.takePhoto() }
             } label: {
                 ZStack {
-                    Circle().stroke(Color.gray.opacity(0.45), lineWidth: 4).frame(width: 92, height: 92)
-                    Circle().fill(.white).frame(width: 74, height: 74)
+                    Circle().stroke(Color.primary.opacity(0.30), lineWidth: 4).frame(width: 92, height: 92)
+                    Circle().fill(.ultraThinMaterial).frame(width: 74, height: 74)
+                        .overlay(Circle().stroke(Color.white.opacity(0.65), lineWidth: 1))
                         .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
                 }
             }
@@ -273,7 +274,7 @@ struct RemoteView: View {
                 Image(systemName: "arrow.clockwise")
                     .foregroundColor(.black)
                     .frame(width: 56, height: 56)
-                    .background(Color.black.opacity(0.06), in: Circle())
+                    .glassCircle()
             }
             .disabled(!camera.connected)
         }
@@ -320,8 +321,9 @@ struct RemoteView: View {
 
     private func paramMenu<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         Menu(title) { content() }
+            .foregroundStyle(Color.primary)
             .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(Color.black.opacity(0.06), in: Capsule())
+            .glassCapsule()
     }
 
     // MARK: - 控制台（默认收起）
