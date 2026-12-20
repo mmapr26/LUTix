@@ -52,7 +52,7 @@ struct MediaBrowserView: View {
                 } label: {
                     Label("读取相机存储", systemImage: "arrow.triangle.2.circlepath.camera")
                 }
-                .buttonStyle(.borderedProminent)
+                .glassButton(prominent: true)
                 .disabled(browser.isLoading)
                 Spacer()
                 if browser.isLoading { ProgressView() }
@@ -86,7 +86,7 @@ struct MediaBrowserView: View {
                             .lineLimit(1)
                         Spacer()
                         Button("取消下载") { browser.cancelDownload() }
-                            .font(.footnote)
+                            .glassButton()
                     }
                     if let progress = browser.downloadProgress {
                         ProgressView(value: progress)
@@ -110,20 +110,23 @@ struct MediaBrowserView: View {
                 HStack {
                     if isSelecting {
                         Button(allSelected ? "取消全选" : "全选") { toggleSelectAll() }
+                            .glassButton()
                             .disabled(batchDownloading)
                         Text("已选 \(selectedIDs.count) 张")
                             .font(.footnote).foregroundStyle(.secondary)
                         Spacer()
                         Button("下载") { downloadSelected() }
-                            .buttonStyle(.borderedProminent)
+                            .glassButton(prominent: true)
                             .disabled(selectedIDs.isEmpty || batchDownloading)
                         Button("取消") { cancelSelecting() }
+                            .glassButton()
                             .disabled(batchDownloading)
                     } else {
                         Text("共 \(browser.items.count) 个文件")
                             .font(.footnote).foregroundStyle(.secondary)
                         Spacer()
                         Button("选择") { isSelecting = true }
+                            .glassButton()
                     }
                 }
                 .padding(.horizontal)
@@ -212,8 +215,9 @@ struct MediaBrowserView: View {
 
     private func selectionBadge(selected: Bool) -> some View {
         ZStack {
-            Circle().fill(selected ? Color.orange : Color.white).frame(width: 26, height: 26)
-            Circle().stroke(Color.gray.opacity(0.6), lineWidth: 1).frame(width: 26, height: 26)
+            Circle().fill(.ultraThinMaterial).frame(width: 26, height: 26)
+            Circle().fill(selected ? Color.orange.opacity(0.80) : Color.clear).frame(width: 26, height: 26)
+            Circle().stroke(Color.white.opacity(0.65), lineWidth: 1).frame(width: 26, height: 26)
             if selected {
                 Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).foregroundColor(.white)
             }
@@ -235,7 +239,7 @@ struct MediaBrowserView: View {
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .padding(.horizontal, 5).padding(.vertical, 2)
                     .foregroundStyle(.white)
-                    .background(.orange, in: RoundedRectangle(cornerRadius: 4))
+                    .background(Color.orange.opacity(0.82), in: RoundedRectangle(cornerRadius: 4))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .padding(4)
             }
@@ -301,7 +305,7 @@ struct MediaDetailSheet: View {
                     Label("套用 LUT 调色", systemImage: "camera.filters")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .glassButton(prominent: true)
                 }
                 Button {
                     Task { result = await browser.download(item) }
@@ -309,7 +313,7 @@ struct MediaDetailSheet: View {
                     Label("下载并保存到相册", systemImage: "square.and.arrow.down")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .glassButton(prominent: true)
                 .disabled(browser.isDownloading)
                 if browser.isDownloading {
                     if let progress = browser.downloadProgress {
@@ -318,7 +322,7 @@ struct MediaDetailSheet: View {
                     Text(browser.downloadStatus)
                         .font(.caption).foregroundStyle(.secondary)
                     Button("取消下载") { browser.cancelDownload() }
-                        .font(.footnote)
+                        .glassButton()
                 }
                 if !result.isEmpty {
                     Text(result).font(.footnote).foregroundStyle(.secondary)
@@ -330,6 +334,7 @@ struct MediaDetailSheet: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("关闭") { dismiss() }
+                        .glassButton()
                 }
             }
         }
