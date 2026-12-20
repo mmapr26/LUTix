@@ -1,13 +1,13 @@
 import Foundation
 import UIKit
 
-/// LUTix v12：手机上检查更新。不装新包、不走电脑。
+/// LUTix：手机上检查更新，安装走 AltStore。
 ///
 /// 原理：点「我的」页里的「检查更新」就拉一次
 /// https://mmapr26.github.io/lutix/version.json，比对 MARKETING_VERSION。
 /// 有新版就弹提示，点「下载」用 Safari 打开 ipa 链接，
-/// 在「文件」里点分享 → SideStore（或 AltStore）安装，全程手机上完成。
-/// 注意：App 自己不能替换自己，安装那一步必须由 SideStore/TestFlight 做，
+/// 在「文件」里点分享 → AltStore 安装，全程手机上完成。
+/// 注意：App 自己不能替换自己，安装那一步必须由 AltStore 做，
 /// 所以这个检查器只是「发现新版 + 一键拿到安装包」，不是自动升级。
 @MainActor
 final class UpdateChecker: ObservableObject {
@@ -47,7 +47,7 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
-    /// 打开 ipa 下载链接（Safari 下载到「文件」，再分享到 SideStore 安装）
+    /// 打开 ipa 下载链接（Safari 下载后在 AltStore 里点「+」导入覆盖安装）
     func openDownload(_ url: URL) {
         UIApplication.shared.open(url)
     }
