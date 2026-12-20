@@ -79,7 +79,7 @@ final class MediaBrowser: ObservableObject {
             orientationCache = saved
         }
         if let path = UserDefaults.standard.string(forKey: Keys.cdsPath) {
-            cachedCDSURL = URL(string: http://\(host:\(cdsPort)\(path)")
+            cachedCDSURL = URL(string: "http://\(host):\(cdsPort)\(path)")
         }
     }
 
@@ -306,17 +306,17 @@ final class MediaBrowser: ObservableObject {
         if !forceProbe, let cachedCDSURL {
             return cachedCDSURL
         }
-        if let dd = await WiFiHTTP.get(url: URL(string: http://\(host:\(cdsPort)/dd.xml")!, timeout: 8),
+        if let dd = await WiFiHTTP.get(url: URL(string: "http://\(host):\(cdsPort)/dd.xml")!, timeout: 8),
            let text = String(data: dd, encoding: .utf8),
            let udn = firstMatch("<UDN>([^<]+)</UDN>", in: text) {
             let id = udn.replacingOccurrences(of: "uuid:", with: "")
-            let cand = URL(string: http://\(host:\(cdsPort)/\(id)/Server0/CDS_control")!
+            let cand = URL(string: "http://\(host):\(cdsPort)/\(id)/Server0/CDS_control")!
             if await WiFiHTTP.reachable(url: cand, timeout: 5) {
                 cacheCDS(cand)
                 return cand
             }
         }
-        let fallback = URL(string: http://\(host:\(cdsPort)/Server0/CDS_control")!
+        let fallback = URL(string: "http://\(host):\(cdsPort)/Server0/CDS_control")!
         if await WiFiHTTP.reachable(url: fallback, timeout: 5) {
             cacheCDS(fallback)
             return fallback
