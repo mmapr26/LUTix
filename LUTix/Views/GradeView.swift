@@ -58,7 +58,7 @@ struct GradeView: View {
                     Label("导入 .cube LUT", systemImage: "wand.and.stars")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .glassButton(prominent: true)
             }
 
             HStack(spacing: 10) {
@@ -81,10 +81,10 @@ struct GradeView: View {
                 } label: {
                     Label("保存", systemImage: "square.and.arrow.down")
                 }
-                .buttonStyle(.borderedProminent)
+                .glassButton(prominent: true)
                 .disabled(graded == nil)
             }
-            .buttonStyle(.bordered)
+            .glassButton()
 
             if let message = message {
                 Text(message)
@@ -177,6 +177,7 @@ struct GradeView: View {
                         Label("备份", systemImage: "square.and.arrow.up")
                             .font(.footnote)
                     }
+                    .glassButton()
                 }
                 Button {
                     showLUTFileImporter = true
@@ -184,6 +185,7 @@ struct GradeView: View {
                     Label("导入", systemImage: "plus")
                         .font(.footnote)
                 }
+                .glassButton()
             }
 
             // 分类筛选
@@ -198,9 +200,10 @@ struct GradeView: View {
                                 .font(.footnote)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
-                                .background(isActive ? Color.orange : Color.white, in: Capsule())
+                                .glassCapsule(tint: isActive ? Color.orange : nil)
                                 .foregroundColor(isActive ? .white : .primary)
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -256,7 +259,7 @@ struct GradeView: View {
                         .font(.caption2)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(item.isBuiltin ? Color.gray.opacity(0.15) : Color.orange.opacity(0.15), in: Capsule())
+                        .glassCapsule(tint: item.isBuiltin ? Color.gray : Color.orange)
                         .foregroundColor(item.isBuiltin ? .secondary : .orange)
                 }
                 Text(item.tagline)
@@ -348,7 +351,7 @@ struct GradeView: View {
                 if showOriginal {
                     Text("原图").font(.caption.bold())
                         .padding(.horizontal, 10).padding(.vertical, 4)
-                        .background(.black.opacity(0.6), in: Capsule())
+                        .glassCapsule(dark: true)
                         .foregroundColor(.white).padding(.top, 8)
                 }
             }
@@ -368,18 +371,18 @@ struct GradeView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
                 Button { zoomBy(-0.5) } label: { Image(systemName: "minus.magnifyingglass") }
-                    .buttonStyle(.bordered)
+                    .glassButton()
                     .disabled(scale <= 1.001)
                 Text("\(Int(scale * 100))%")
                     .font(.footnote.monospacedDigit())
                     .frame(minWidth: 44)
                     .onTapGesture { resetZoom() }
                 Button { zoomBy(0.5) } label: { Image(systemName: "plus.magnifyingglass") }
-                    .buttonStyle(.bordered)
+                    .glassButton()
                     .disabled(scale >= 3.999)
                 Spacer()
                 Button("裁切为当前画面") { cropToVisible() }
-                    .buttonStyle(.borderedProminent)
+                    .glassButton(prominent: true)
                     .disabled(!canCrop)
             }
             Text("双指捏合放大，拖动平移，双击还原；放大后点「裁切」只保留当前画面")
