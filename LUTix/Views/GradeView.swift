@@ -1,6 +1,5 @@
 import SwiftUI
 import PhotosUI
-import Photos
 import UniformTypeIdentifiers
 
 struct GradeView: View {
@@ -102,11 +101,15 @@ struct GradeView: View {
         .onChange(of: pickerItem) { newItem in
             guard let item = newItem else { return }
             Task {
-                if let data = try? await item.loadTransferable(type: Data.self),
-                   let img = UIImage(data: data) {
-                    photo = img
-                    message = nil
-                    scheduleRender()
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    let img = UIImage(data: data) ?? RawDecoder.decode(data: data)
+                    if let img {
+                        photo = img
+                        message = nil
+                        scheduleRender()
+                    } else {
+                        message = "照片读取失败（RAW 可能不被 iOS 支持，请用同名 JPG 调色）"
+                    }
                 } else {
                     message = "照片读取失败"
                 }
@@ -120,7 +123,8 @@ struct GradeView: View {
                 scheduleRender()
             }
         }
-        .fileImporter(isPresented: $showPhotoFileImporter, allowedContentTypes: [.image]) { result in
+        .fileImporter(isPresented: $showPhotoFileImporter,
+                      allowedContentTypes: [.image, .rawImage, UTType(filenameExtension: "rw2") ?? .data]) { result in
             switch result {
             case .success(let url):
                 loadPhoto(from: url)
@@ -453,13 +457,27 @@ struct GradeView: View {
     // MARK: - 加载
 
     private func loadPhoto(from url: URL) {
-        let ext = url.pathExtension.lowercased()
-        if ext == "rw2" || ext == "raw" {
-            message = "暂不支持 RAW（.RW2）。请用相机直出 JPG，或设为 RAW+JPG 后取 JPG。"
-            return
-        }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let ext = url.pathExtension.lowercased()
+        if ext == "rw2" || ext == "raw" {
+            // v13：尝试解码 RAW 调色；解不了明确提示，不影响原文件下载存相册
+            message = "正在解码 RAW…"
+            Task {
+                let data = try? Data(contentsOf: url)
+                let img = await Task.detached(priority: .userInitiated) {
+                    data.flatMap { RawDecoder.decode(data: $0) }
+                }.value
+                if let img {
+                    photo = img
+                    message = "RAW 已解码，可套 LUT 调色"
+                    scheduleRender()
+                } else {
+                    message = "RAW 解码失败（iOS 可能不支持 GX9 的 RW2）：请用相机直出 JPG，或设为 RAW+JPG 后取 JPG 调色"
+                }
+            }
+            return
+        }
         if let img = UIImage(contentsOfFile: url.path) {
             photo = img
             message = nil
@@ -530,14 +548,8 @@ struct GradeView: View {
                 ImageRenderer.gradedImage(source: src, lut: l, intensity: k, maxPixel: 10000)
             }.value
             let img = full ?? src
-            do {
-                try await PHPhotoLibrary.shared().performChanges {
-                    PHAssetChangeRequest.creationRequestForAsset(from: img)
-                }
-                message = "已保存到相册"
-            } catch {
-                message = "保存失败：\(error.localizedDescription)"
-            }
+            let result = await PhotoSaver.shared.saveGradedImage(img)
+            message = result.message
         }
     }
 }
